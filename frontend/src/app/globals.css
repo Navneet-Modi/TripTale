@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f6f2ea;
+  --bg-surface: rgba(255, 253, 250, 0.74);
+  --surface-card: rgba(255, 255, 255, 0.78);
+  --bg-subtle: #efe8dc;
+  --ink-primary: #1a1816;
+  --ink-muted: #5c5752;
+  --accent-terracotta: #bf4e34;
+  --accent-sage: #365f4f;
+  --border-warm: rgba(214, 204, 189, 0.78);
+}
+
+body {
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(960px 480px at 6% -6%, rgba(191, 78, 52, 0.08), transparent 68%),
+    radial-gradient(880px 480px at 94% -4%, rgba(54, 95, 79, 0.08), transparent 68%),
+    radial-gradient(720px 520px at 50% 102%, rgba(217, 160, 91, 0.06), transparent 72%);
+  background-attachment: fixed;
+  color: var(--ink-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.font-display {
+  font-family: var(--font-display), Georgia, serif;
+}
+
+.font-mono {
+  font-family: var(--font-mono), ui-monospace, monospace;
+}
+
+.glass-panel {
+  background: var(--bg-surface);
+  backdrop-filter: blur(22px) saturate(135%);
+  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  border: 1px solid var(--border-warm);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.75) inset,
+    0 12px 32px -16px rgba(28, 25, 23, 0.14);
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 4px 16px -8px rgba(28, 25, 23, 0.16);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}

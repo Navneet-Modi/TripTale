@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+
+# Environment & Local Storage
+.env
+.env.local
+backend/.env
+frontend/.env
+frontend/.env.local
+backend/storage_local/
+
+# OS / Editor
+.DS_Store
+*.log
