@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import BackgroundTasks
 
+from app.core.config import Settings
 from app.core.jobs import FastAPIJobRunner
 from app.core.security import (
     create_access_token,
@@ -74,3 +75,21 @@ async def test_fastapi_job_runner_enqueues_tasks() -> None:
     runner.enqueue(record, "processed")
     await tasks()
     assert executed == ["processed"]
+
+
+def test_settings_normalizes_database_url_and_cors_origins() -> None:
+    s1 = Settings(
+        _env_file=None,
+        database_url="postgres://user:pass@db.example.com:5432/triptale",
+        cors_origins="https://triptale.vercel.app/, https://preview.triptale.app",
+    )
+    assert s1.database_url == "postgresql+asyncpg://user:pass@db.example.com:5432/triptale"
+    assert s1.cors_origins == ["https://triptale.vercel.app", "https://preview.triptale.app"]
+
+    s2 = Settings(
+        _env_file=None,
+        database_url="postgresql://user:pass@localhost:5432/triptale",
+        cors_origins='["https://triptale.vercel.app"]',
+    )
+    assert s2.database_url == "postgresql+asyncpg://user:pass@localhost:5432/triptale"
+    assert s2.cors_origins == ["https://triptale.vercel.app"]
