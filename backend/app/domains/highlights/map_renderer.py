@@ -7,8 +7,10 @@ import hashlib
 import io
 import logging
 import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 
 import httpx
 import numpy as np
@@ -475,6 +477,74 @@ async def render_route_map_png(
     return buf.getvalue(), source_tag
 
 
+@dataclass(slots=True)
+class AnimatedMapSequence(Sequence[np.ndarray]):
+    """Lazy on-demand sequence of route-drawing RGB frames to keep memory under 10 MB."""
+
+    basemap: Image.Image
+    route_px: list[tuple[float, float]]
+    stop_px: list[tuple[float, float]]
+    width: int
+    height: int
+    num_frames: int
+    acc_rgb: tuple[int, int, int]
+    ink_rgb: tuple[int, int, int]
+    surf_rgb: tuple[int, int, int]
+    title: str
+    title_font: ImageFont.ImageFont | ImageFont.FreeTypeFont
+
+    def __len__(self) -> int:
+        return self.num_frames
+
+    @overload
+    def __getitem__(self, index: int) -> np.ndarray: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[np.ndarray]: ...
+
+    def __getitem__(self, index: int | slice) -> np.ndarray | list[np.ndarray]:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(self.num_frames))]
+        if index < 0:
+            index += self.num_frames
+        if index < 0 or index >= self.num_frames:
+            raise IndexError("AnimatedMapSequence index out of range")
+        t = index / max(1, self.num_frames - 1)
+        eased = 1.0 - (1.0 - t) ** 2.2
+        total_r = len(self.route_px)
+        upto = max(2, int(round(eased * total_r))) if total_r >= 2 else total_r
+        visible_route = self.route_px[:upto]
+        n_stops = max(1, int(round(eased * len(self.stop_px)))) if self.stop_px else 0
+        frame_img = _composite_route_overlay(
+            self.basemap,
+            visible_route,
+            self.stop_px[:n_stops],
+            self.acc_rgb,
+            self.ink_rgb,
+            self.surf_rgb,
+        )
+        if self.title:
+            d = ImageDraw.Draw(frame_img)
+            box_w = min(self.width - 120, int(len(self.title) * 20 + 84))
+            bx0 = (self.width - box_w) // 2
+            by0 = max(60, int(self.height * 0.08))
+            d.rounded_rectangle(
+                [bx0, by0, bx0 + box_w, by0 + 68],
+                radius=22,
+                fill=self.surf_rgb,
+                outline=self.acc_rgb,
+                width=2,
+            )
+            d.text(
+                (self.width // 2, by0 + 34),
+                self.title[:36],
+                fill=self.ink_rgb,
+                font=self.title_font,
+                anchor="mm",
+            )
+        return np.asarray(frame_img, dtype=np.uint8)
+
+
 async def render_animated_map_frames(
     *,
     stops: list[tuple[float, float]],
@@ -491,8 +561,8 @@ async def render_animated_map_frames(
     title: str = "",
     cache_dir: Path | None = None,
     allow_network: bool = True,
-) -> list[np.ndarray]:
-    """Produce smooth progressive route-drawing RGB numpy frames for video opener/closer."""
+) -> AnimatedMapSequence:
+    """Produce lazy smooth progressive route-drawing RGB frames for video opener."""
     resolved_cache = cache_dir or Path("./storage_local/_map_cache")
     bg_rgb = _hex_rgb(bg_hex, (243, 247, 253))
     surf_rgb = _hex_rgb(surface_hex, (255, 255, 255))
@@ -516,36 +586,18 @@ async def render_animated_map_frames(
     )
     route_px = _route_to_pixels(route_coords, z, cx, cy, width, height)
     stop_px = _route_to_pixels(stops, z, cx, cy, width, height)
-
-    frames: list[np.ndarray] = []
     title_font = _load_pin_font(max(24, min(width, height) // 24))
-    total_r = len(route_px)
-    for f in range(max(1, num_frames)):
-        t = f / max(1, num_frames - 1)
-        eased = 1.0 - (1.0 - t) ** 2.2
-        upto = max(2, int(round(eased * total_r))) if total_r >= 2 else total_r
-        visible_route = route_px[:upto]
-        n_stops = max(1, int(round(eased * len(stop_px)))) if stop_px else 0
-        frame_img = _composite_route_overlay(
-            basemap,
-            visible_route,
-            stop_px[:n_stops],
-            acc_rgb,
-            ink_rgb,
-            surf_rgb,
-        )
-        if title:
-            d = ImageDraw.Draw(frame_img)
-            box_w = min(width - 120, int(len(title) * 20 + 84))
-            bx0 = (width - box_w) // 2
-            by0 = max(60, int(height * 0.08))
-            d.rounded_rectangle(
-                [bx0, by0, bx0 + box_w, by0 + 68],
-                radius=22,
-                fill=surf_rgb,
-                outline=acc_rgb,
-                width=2,
-            )
-            d.text((width // 2, by0 + 34), title[:36], fill=ink_rgb, font=title_font, anchor="mm")
-        frames.append(np.asarray(frame_img, dtype=np.uint8))
-    return frames
+
+    return AnimatedMapSequence(
+        basemap=basemap,
+        route_px=route_px,
+        stop_px=stop_px,
+        width=width,
+        height=height,
+        num_frames=max(1, num_frames),
+        acc_rgb=acc_rgb,
+        ink_rgb=ink_rgb,
+        surf_rgb=surf_rgb,
+        title=title,
+        title_font=title_font,
+    )

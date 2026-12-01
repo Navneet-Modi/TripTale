@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import math
 import subprocess
 import tempfile
+from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -257,50 +260,65 @@ def _prepare_overscan_np(
     return _apply_cinema_grade(np.asarray(resized, dtype=np.uint8), grade)
 
 
+@dataclass(frozen=True, slots=True)
+class OverlayPatch:
+    """Tightly cropped RGBA overlay rectangle to avoid full-canvas memory buffers."""
+
+    x0: int
+    y0: int
+    rgba: np.ndarray
+
+
 def _make_caption_overlay(
     width: int,
     height: int,
     caption: str,
     place_name: str | None,
-) -> np.ndarray:
-    """Minimal sleek kinetic lower-third caption & location badge (BGRA float premul alpha)."""
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+) -> OverlayPatch | None:
+    """Minimal sleek kinetic lower-third caption & location badge as compact RGBA patch."""
     clean_cap = " ".join((caption or "").strip().split())
     clean_place = " ".join((place_name or "").strip().split())
     if not clean_cap and not clean_place:
-        return np.zeros((height, width, 4), dtype=np.uint8)
+        return None
 
     cap_font = _load_video_font(max(24, width // 24), bold=True)
     place_font = _load_video_font(max(16, width // 42), bold=True)
 
+    probe_img = Image.new("RGBA", (1, 1))
+    probe_draw = ImageDraw.Draw(probe_img)
     max_w = int(width * 0.78)
-    while len(clean_cap) > 2 and draw.textlength(clean_cap, font=cap_font) > max_w:
+    while len(clean_cap) > 2 and probe_draw.textlength(clean_cap, font=cap_font) > max_w:
         clean_cap = clean_cap[:-1]
 
-    cap_tw = draw.textlength(clean_cap, font=cap_font) if clean_cap else 0
-    place_tw = draw.textlength(clean_place.upper(), font=place_font) if clean_place else 0
+    cap_tw = probe_draw.textlength(clean_cap, font=cap_font) if clean_cap else 0
+    place_tw = probe_draw.textlength(clean_place.upper(), font=place_font) if clean_place else 0
     tw = max(cap_tw, place_tw)
 
     pad_x = int(width * 0.032)
-    box_w = int(tw + pad_x * 2)
+    box_w = min(width - 24, int(tw + pad_x * 2))
     has_two = bool(clean_cap and clean_place and clean_place.lower() != clean_cap.lower())
     box_h = max(62, int(width // 16) + (28 if has_two else 0) + 18)
     bx = (width - box_w) // 2
     by = height - int(height * 0.095) - box_h
 
+    pad = 4
+    crop_w = box_w + pad * 2
+    crop_h = box_h + pad * 2
+    overlay = Image.new("RGBA", (crop_w, crop_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle(
-        [bx, by, bx + box_w, by + box_h],
+        [pad, pad, pad + box_w, pad + box_h],
         radius=box_h // 2,
         fill=(14, 13, 12, 178),
         outline=(255, 255, 255, 76),
         width=2,
     )
 
-    ty = by + 18
+    ty = pad + 18
+    cx = pad + box_w // 2
     if has_two:
         draw.text(
-            (bx + box_w // 2, ty + 8),
+            (cx, ty + 8),
             clean_place.upper(),
             fill=(242, 136, 102, 248),
             font=place_font,
@@ -309,7 +327,7 @@ def _make_caption_overlay(
         ty += 30
     if clean_cap:
         draw.text(
-            (bx + box_w // 2, ty + (box_h - (ty - by)) // 2 - 4),
+            (cx, ty + (box_h + pad - ty) // 2 - 4),
             clean_cap,
             fill=(255, 255, 255, 250),
             font=cap_font,
@@ -317,13 +335,17 @@ def _make_caption_overlay(
         )
     elif clean_place:
         draw.text(
-            (bx + box_w // 2, by + box_h // 2),
+            (cx, pad + box_h // 2),
             clean_place,
             fill=(255, 255, 255, 250),
             font=cap_font,
             anchor="mm",
         )
-    return np.asarray(overlay, dtype=np.uint8)
+    return OverlayPatch(
+        x0=max(0, bx - pad),
+        y0=max(0, by - pad),
+        rgba=np.asarray(overlay, dtype=np.uint8),
+    )
 
 
 def _make_title_overlay(
@@ -332,29 +354,44 @@ def _make_title_overlay(
     hook_title: str,
     subtitle_line: str,
     date_range: str,
-) -> np.ndarray:
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+) -> OverlayPatch:
     title_font = _load_video_font(max(44, width // 13), serif=True, bold=True)
     sub_font = _load_video_font(max(24, width // 32))
 
+    cy_abs = int(height * 0.42)
+    y0 = max(0, cy_abs - 110)
+    band_h = min(height - y0, 235)
     cx = width // 2
-    cy = int(height * 0.42)
-    # Soft dark band behind typography without obscuring entire frame
-    draw.rectangle([0, cy - 110, width, cy + 125], fill=(12, 10, 9, 125))
+    cy_rel = cy_abs - y0
+
+    overlay = Image.new("RGBA", (width, band_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle([0, 0, width, band_h], fill=(12, 10, 9, 125))
 
     clean_title = " ".join(hook_title.strip().split())
     while len(clean_title) > 2 and draw.textlength(clean_title, font=title_font) > width * 0.86:
         clean_title = clean_title[:-1]
-    draw.text((cx, cy - 10), clean_title, fill=(255, 255, 255, 255), font=title_font, anchor="mm")
+    draw.text(
+        (cx, cy_rel - 10),
+        clean_title,
+        fill=(255, 255, 255, 255),
+        font=title_font,
+        anchor="mm",
+    )
 
     sub_text = subtitle_line or date_range
     if sub_text:
         clean_sub = " ".join(sub_text.strip().split())
         while len(clean_sub) > 2 and draw.textlength(clean_sub, font=sub_font) > width * 0.84:
             clean_sub = clean_sub[:-1]
-        draw.text((cx, cy + 62), clean_sub, fill=(244, 212, 188, 240), font=sub_font, anchor="mm")
-    return np.asarray(overlay, dtype=np.uint8)
+        draw.text(
+            (cx, cy_rel + 62),
+            clean_sub,
+            fill=(244, 212, 188, 240),
+            font=sub_font,
+            anchor="mm",
+        )
+    return OverlayPatch(x0=0, y0=y0, rgba=np.asarray(overlay, dtype=np.uint8))
 
 
 def _render_motion_frame_cv(
@@ -455,28 +492,39 @@ def _apply_edit_transition(
 
 def _blend_rgba_slide(
     frame: np.ndarray,
-    rgba: np.ndarray,
+    patch: OverlayPatch | None,
     alpha_scale: float,
     y_offset_px: int = 0,
 ) -> np.ndarray:
-    if alpha_scale <= 0.01 or not rgba.any():
+    if patch is None or alpha_scale <= 0.01:
         return frame
     h, w, _ = frame.shape
-    alpha = (rgba[:, :, 3:4].astype(np.float32) / 255.0) * alpha_scale
-    src_rgb = rgba[:, :, :3].astype(np.float32)
-    if y_offset_px != 0:
-        shifted_a = np.zeros_like(alpha)
-        shifted_rgb = np.zeros_like(src_rgb)
-        if y_offset_px > 0 and y_offset_px < h:
-            shifted_a[y_offset_px:] = alpha[: h - y_offset_px]
-            shifted_rgb[y_offset_px:] = src_rgb[: h - y_offset_px]
-        elif y_offset_px < 0 and -y_offset_px < h:
-            off = -y_offset_px
-            shifted_a[: h - off] = alpha[off:]
-            shifted_rgb[: h - off] = src_rgb[off:]
-        alpha, src_rgb = shifted_a, shifted_rgb
-    out = frame.astype(np.float32) * (1.0 - alpha) + src_rgb * alpha
-    return np.clip(out, 0, 255).astype(np.uint8)
+    ph, pw, _ = patch.rgba.shape
+    dst_y0 = patch.y0 + y_offset_px
+    dst_y1 = dst_y0 + ph
+    dst_x0 = patch.x0
+    dst_x1 = min(w, dst_x0 + pw)
+
+    src_y0 = max(0, -dst_y0)
+    src_y1 = ph - max(0, dst_y1 - h)
+    src_x0 = max(0, -dst_x0)
+    src_x1 = min(pw, dst_x1 - dst_x0)
+
+    clamped_y0 = max(0, dst_y0)
+    clamped_y1 = min(h, dst_y1)
+    clamped_x0 = max(0, dst_x0)
+    if clamped_y1 <= clamped_y0 or src_x1 <= src_x0 or src_y1 <= src_y0:
+        return frame
+
+    sub_rgba = patch.rgba[src_y0:src_y1, src_x0:src_x1]
+    alpha = (sub_rgba[:, :, 3:4].astype(np.float32) / 255.0) * alpha_scale
+    src_rgb = sub_rgba[:, :, :3].astype(np.float32)
+    roi = frame[clamped_y0:clamped_y1, clamped_x0 : clamped_x0 + (src_x1 - src_x0)].astype(
+        np.float32
+    )
+    blended = np.clip(roi * (1.0 - alpha) + src_rgb * alpha, 0, 255).astype(np.uint8)
+    frame[clamped_y0:clamped_y1, clamped_x0 : clamped_x0 + (src_x1 - src_x0)] = blended
+    return frame
 
 
 def _verify_mp4_integrity(mp4_path: Path, expected_w: int, expected_h: int, fps: int) -> None:
@@ -508,7 +556,7 @@ def render_directed_reel_mp4(
     total_frames: int,
     audio_wav_path: Path,
     beat_times: list[float],
-    map_frames: list[np.ndarray] | None = None,
+    map_frames: Sequence[np.ndarray] | None = None,
     tint_hex: str = "#2563EB",
     accent_rgb: tuple[int, int, int] = (29, 78, 216),
 ) -> bytes:
@@ -519,16 +567,30 @@ def render_directed_reel_mp4(
 
     chosen = photos[:24]
     clips_meta = plan.clips[: len(chosen)]
-    overscans = [
-        _prepare_overscan_np(p.image_bytes, w, h, c, plan.color_grade, tint_hex=tint_hex)
-        for p, c in zip(chosen, clips_meta, strict=False)
-    ]
-    video_clips_frames: list[list[np.ndarray]] = [
-        _decode_sampled_video_frames(p.video_bytes, w, h, 48, c, plan.color_grade)
-        if p.video_bytes
-        else []
-        for p, c in zip(chosen, clips_meta, strict=False)
-    ]
+    clip_cache: OrderedDict[int, tuple[np.ndarray, list[np.ndarray]]] = OrderedDict()
+
+    def _get_clip_assets(idx: int) -> tuple[np.ndarray, list[np.ndarray]]:
+        cached = clip_cache.get(idx)
+        if cached is not None:
+            clip_cache.move_to_end(idx)
+            return cached
+        p = chosen[idx]
+        c = clips_meta[idx]
+        overscan = _prepare_overscan_np(p.image_bytes, w, h, c, plan.color_grade, tint_hex=tint_hex)
+        vid_frames = (
+            _decode_sampled_video_frames(p.video_bytes, w, h, 30, c, plan.color_grade)
+            if p.video_bytes
+            else []
+        )
+        entry = (overscan, vid_frames)
+        clip_cache[idx] = entry
+        while len(clip_cache) > 3:
+            _evicted_idx, (_ov, evicted_vf) = clip_cache.popitem(last=False)
+            if evicted_vf:
+                evicted_vf.clear()
+                gc.collect()
+        return entry
+
     caption_overlays = [
         _make_caption_overlay(w, h, c.caption, p.place_name)
         for p, c in zip(chosen, clips_meta, strict=False)
@@ -566,7 +628,9 @@ def render_directed_reel_mp4(
             "-c:v",
             "libx264",
             "-preset",
-            "medium",
+            "faster",
+            "-threads",
+            "2",
             "-crf",
             "18",
             "-pix_fmt",
@@ -614,17 +678,13 @@ def render_directed_reel_mp4(
                 pulse: float = beat_pulse,
                 cur_t: float = t_sec,
             ) -> np.ndarray:
-                live_frames = (
-                    video_clips_frames[shot.clip_idx]
-                    if shot.clip_idx < len(video_clips_frames)
-                    else []
-                )
+                overscan, live_frames = _get_clip_assets(shot.clip_idx)
                 if live_frames:
                     v_i = min(len(live_frames) - 1, int(round(prog * (len(live_frames) - 1))))
                     base = live_frames[v_i].copy()
                 else:
                     base = _render_motion_frame_cv(
-                        overscans[shot.clip_idx],
+                        overscan,
                         w,
                         h,
                         prog,
@@ -633,9 +693,10 @@ def render_directed_reel_mp4(
                         cur_t,
                     )
                 # Dynamic split-panel montage on high-energy beat
-                if shot.montage_split_idx is not None and len(overscans) > 1:
+                if shot.montage_split_idx is not None and len(chosen) > 1:
+                    alt_overscan, _ = _get_clip_assets(shot.montage_split_idx)
                     alt = _render_motion_frame_cv(
-                        overscans[shot.montage_split_idx],
+                        alt_overscan,
                         w,
                         h,
                         min(1.0, prog + 0.15),

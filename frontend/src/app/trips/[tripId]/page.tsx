@@ -58,6 +58,20 @@ export default function TripWorkspacePage() {
   const [highlightsCount, setHighlightsCount] = useState(0);
   const [storyUserId, setStoryUserId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"photos" | "timeline" | "highlights">("photos");
+  const [visitedTabs, setVisitedTabs] = useState<Set<"photos" | "timeline" | "highlights">>(
+    () => new Set(["photos"]),
+  );
+  const selectTab = useCallback((tab: "photos" | "timeline" | "highlights") => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -577,7 +591,7 @@ export default function TripWorkspacePage() {
           <div className="glass-pill inline-flex flex-wrap rounded-full p-1">
             <button
               type="button"
-              onClick={() => setActiveTab("photos")}
+              onClick={() => selectTab("photos")}
               className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "photos"
                   ? "bg-stone-900 text-white shadow-xs"
@@ -597,7 +611,7 @@ export default function TripWorkspacePage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("timeline")}
+              onClick={() => selectTab("timeline")}
               className={`rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "timeline"
                   ? "bg-stone-900 text-white shadow-xs"
@@ -608,7 +622,7 @@ export default function TripWorkspacePage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("highlights")}
+              onClick={() => selectTab("highlights")}
               className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "highlights"
                   ? "bg-stone-900 text-white shadow-xs"
@@ -679,34 +693,42 @@ export default function TripWorkspacePage() {
           )}
         </div>
 
-        {activeTab === "photos" ? (
-          <TripMediaWorkspace
-            tripId={trip.id}
-            myRole={trip.my_role}
-            currentUserId={user.id}
-            coverMediaId={trip.cover_media_id ?? null}
-            defaultTimezone={trip.default_timezone}
-            members={members}
-            storyUserId={storyUserId}
-            onTripUpdated={syncForm}
-            onMediaSynced={setTripPhotos}
-          />
-        ) : activeTab === "highlights" ? (
-          <HighlightsWorkspace
-            tripId={trip.id}
-            myRole={trip.my_role}
-            photos={tripPhotos}
-            stops={timelineStops}
-            onCountChanged={setHighlightsCount}
-          />
-        ) : (
-          <TripTimelineView
-            tripId={trip.id}
-            myRole={trip.my_role}
-            storyUserId={storyUserId}
-            onStopsLoaded={setTimelineStops}
-            onGoToUpload={() => setActiveTab("photos")}
-          />
+        {visitedTabs.has("photos") && (
+          <div className={activeTab === "photos" ? "block" : "hidden"}>
+            <TripMediaWorkspace
+              tripId={trip.id}
+              myRole={trip.my_role}
+              currentUserId={user.id}
+              coverMediaId={trip.cover_media_id ?? null}
+              defaultTimezone={trip.default_timezone}
+              members={members}
+              storyUserId={storyUserId}
+              onTripUpdated={syncForm}
+              onMediaSynced={setTripPhotos}
+            />
+          </div>
+        )}
+        {visitedTabs.has("timeline") && (
+          <div className={activeTab === "timeline" ? "block" : "hidden"}>
+            <TripTimelineView
+              tripId={trip.id}
+              myRole={trip.my_role}
+              storyUserId={storyUserId}
+              onStopsLoaded={setTimelineStops}
+              onGoToUpload={() => selectTab("photos")}
+            />
+          </div>
+        )}
+        {visitedTabs.has("highlights") && (
+          <div className={activeTab === "highlights" ? "block" : "hidden"}>
+            <HighlightsWorkspace
+              tripId={trip.id}
+              myRole={trip.my_role}
+              photos={tripPhotos}
+              stops={timelineStops}
+              onCountChanged={setHighlightsCount}
+            />
+          </div>
         )}
       </main>
 

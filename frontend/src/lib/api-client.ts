@@ -86,7 +86,22 @@ const DEFAULT_API_URL = "http://localhost:8000";
 const TOKEN_STORAGE_KEY = "triptale_auth_tokens";
 
 export function getApiBaseUrl(): string {
-  return process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || DEFAULT_API_URL;
+  const configured = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || DEFAULT_API_URL;
+  if (typeof window !== "undefined") {
+    const pageHost = window.location.hostname;
+    if (pageHost && pageHost !== "localhost" && pageHost !== "127.0.0.1") {
+      try {
+        const parsed = new URL(configured);
+        if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+          parsed.hostname = pageHost;
+          return parsed.toString().replace(/\/$/, "");
+        }
+      } catch {
+        // Ignore malformed URL overrides and return configured value.
+      }
+    }
+  }
+  return configured;
 }
 
 export function resolveApiAssetUrl(pathOrUrl: string | null | undefined): string | null {

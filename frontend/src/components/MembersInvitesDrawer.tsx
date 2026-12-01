@@ -17,6 +17,7 @@ import {
   type TripMemberResponse,
   type TripRole,
 } from "@/lib/api-client";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   motionDurations,
   motionSprings,
@@ -147,13 +148,9 @@ export function MembersInvitesDrawer({
 
   async function handleCopyInvite(code: string) {
     const url = `${window.location.origin}/invites/${code}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedCode(code);
-      setTimeout(() => setCopiedCode(null), 2000);
-    } catch {
-      setCopiedCode(code);
-    }
+    await copyTextToClipboard(url);
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(null), 2000);
   }
 
   return (

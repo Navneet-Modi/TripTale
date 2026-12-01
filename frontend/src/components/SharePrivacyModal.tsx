@@ -14,6 +14,7 @@ import {
   type TripShareSettingsResponse,
   type TripVisibility,
 } from "@/lib/api-client";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   motionDurations,
   motionSprings,
@@ -176,12 +177,9 @@ export function SharePrivacyModal({
 
   async function handleCopyLink() {
     if (!publicUrl) return;
-    try {
-      await navigator.clipboard.writeText(publicUrl);
+    if (await copyTextToClipboard(publicUrl)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
-    } catch {
-      // Clipboard blocked in non-HTTPS contexts
     }
   }
 

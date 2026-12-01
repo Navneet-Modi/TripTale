@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import tempfile
 from collections.abc import Sequence
@@ -414,6 +415,8 @@ async def render_export_artifact_job(
                 failed.status = "failed"
                 failed.error_message = str(exc)[:400]
                 await db.commit()
+        finally:
+            gc.collect()
 
 
 class HighlightsService:
