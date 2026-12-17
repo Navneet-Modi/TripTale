@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import math
 import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.database import async_session_factory
-from app.core.exceptions import NotFoundError, ValidationDomainError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.core.jobs import JobRunner
 from app.core.security import build_signed_export_url, verify_media_signature
 from app.core.storage import StorageBackend
@@ -66,13 +67,79 @@ from app.domains.trips.service import TripsService
 
 logger = logging.getLogger(__name__)
 
+# Serialize heavy Chromium/FFmpeg/Pillow export renders globally so concurrent requests never OOM the worker.
+_EXPORT_RENDER_LOCK = asyncio.Lock()
+_ACTIVE_EXPORT_STALE_AFTER = timedelta(minutes=10)
+
+
+def _is_valid_lat_lon(lat: float | None, lon: float | None) -> bool:
+    if lat is None or lon is None or not (math.isfinite(lat) and math.isfinite(lon)):
+        return False
+    if not (-85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0):
+        return False
+    if abs(lat) < 1e-6 and abs(lon) < 1e-6:
+        return False
+    return True
+
+
+def _collect_route_coords(
+    selected_items: list[HighlightItem],
+    stop_map: dict[UUID, object],
+    media_map: dict[UUID, object],
+    playback_stops: Sequence[object],
+) -> list[tuple[float, float]]:
+    """Build accurate deduplicated (lat, lon) stop points for this collection."""
+    pts: list[tuple[float, float]] = []
+    seen_stops: set[UUID] = set()
+    for item in selected_items:
+        lat: float | None = None
+        lon: float | None = None
+        if item.stop_id and item.stop_id in seen_stops:
+            continue
+        stop = stop_map.get(item.stop_id) if item.stop_id else None
+        if stop is not None and item.stop_id:
+            seen_stops.add(item.stop_id)
+            lat = getattr(stop, "smoothed_latitude", None)
+            lon = getattr(stop, "smoothed_longitude", None)
+        if not _is_valid_lat_lon(lat, lon):
+            media = media_map.get(item.media_id)
+            if media is not None:
+                lat = getattr(media, "latitude", None)
+                lon = getattr(media, "longitude", None)
+        if _is_valid_lat_lon(lat, lon):
+            cand = (float(lat), float(lon))  # type: ignore[arg-type]
+            # Merge near-identical points within ~120m so numbered pins don't pile on top of each other
+            if not any(
+                abs(cand[0] - p[0]) < 0.0011 and abs(cand[1] - p[1]) < 0.0011 for p in pts
+            ):
+                pts.append(cand)
+    if pts:
+        return pts
+
+    fallback_pts: list[tuple[float, float]] = []
+    for s in playback_stops:
+        lat = getattr(s, "latitude", None)
+        lon = getattr(s, "longitude", None)
+        if _is_valid_lat_lon(lat, lon):
+            fallback_pts.append((float(lat), float(lon)))  # type: ignore[arg-type]
+    return fallback_pts
+
 
 async def render_export_artifact_job(
     artifact_id: UUID,
     storage: StorageBackend,
     session_factory: async_sessionmaker[AsyncSession] = async_session_factory,
 ) -> None:
-    """Background task rendering a highlight PNG/PDF artifact into StorageBackend."""
+    """Background task rendering a highlight PNG/MP4 artifact into StorageBackend one at a time."""
+    async with _EXPORT_RENDER_LOCK:
+        await _run_render_export_artifact_job(artifact_id, storage, session_factory)
+
+
+async def _run_render_export_artifact_job(
+    artifact_id: UUID,
+    storage: StorageBackend,
+    session_factory: async_sessionmaker[AsyncSession] = async_session_factory,
+) -> None:
     async with session_factory() as db:
         artifact = await db.scalar(select(ExportArtifact).where(ExportArtifact.id == artifact_id))
         if artifact is None:
@@ -156,7 +223,12 @@ async def render_export_artifact_job(
                     if label and label not in place_labels:
                         place_labels.append(label)
 
-                route_coords = [(s.latitude, s.longitude) for s in playback.stops]
+                route_coords = _collect_route_coords(
+                    selected_items,
+                    stop_map,
+                    media_map,
+                    playback.stops,
+                )
 
                 trip_info = trip_detail.trip
                 if trip_info.start_date and trip_info.end_date:
@@ -339,8 +411,13 @@ async def render_export_artifact_job(
                     )
                     studio_theme = ma_res.layout.studio_theme
 
-                    # Non-destructive photo enhancement + real-tile map rendering
-                    map_w, map_h = (640, 380) if fmt == "summary_card_png" else (520, 420)
+                    # Match exact container aspect ratios in html_renderer.py so pins near borders never clip
+                    if fmt == "summary_card_png":
+                        map_w, map_h = (600, 332)
+                    elif fmt == "photo_frame_png":
+                        map_w, map_h = (440, 340)
+                    else:
+                        map_w, map_h = (468, 366)
                     map_png_bytes, map_source = await render_route_map_png(
                         stops=route_coords,
                         width=map_w,
@@ -666,6 +743,7 @@ class HighlightsService:
             actor_id,
             allowed_roles={"owner", "contributor"},
         )
+        await self._ensure_no_active_export(trip_id)
         col = HighlightCollection(
             trip_id=trip_id,
             created_by=actor_id,
@@ -724,6 +802,36 @@ class HighlightsService:
         for key in keys:
             await self.storage.delete(key)
 
+    async def _ensure_no_active_export(self, trip_id: UUID) -> None:
+        cutoff = datetime.now(UTC) - _ACTIVE_EXPORT_STALE_AFTER
+        # Auto-expire orphaned jobs older than 10 minutes (e.g., container restart mid-render)
+        await self.db.execute(
+            update(ExportArtifact)
+            .where(
+                ExportArtifact.collection_id.in_(
+                    select(HighlightCollection.id).where(HighlightCollection.trip_id == trip_id)
+                ),
+                ExportArtifact.status.in_(("queued", "processing")),
+                ExportArtifact.updated_at < cutoff,
+            )
+            .values(
+                status="failed",
+                error_message="Previous render timed out cleanly so you can retry.",
+            )
+        )
+        active = await self.db.scalar(
+            select(ExportArtifact)
+            .join(HighlightCollection, HighlightCollection.id == ExportArtifact.collection_id)
+            .where(
+                HighlightCollection.trip_id == trip_id,
+                ExportArtifact.status.in_(("queued", "processing")),
+            )
+        )
+        if active is not None:
+            raise ConflictError(
+                "Another reel or print export is already generating for this trip. Please wait until it finishes."
+            )
+
     async def generate_export(
         self,
         collection_id: UUID,
@@ -743,6 +851,7 @@ class HighlightsService:
             actor_id,
             allowed_roles={"owner", "contributor"},
         )
+        await self._ensure_no_active_export(col.trip_id)
         export_options: dict[str, object] = {"ai_provider": ai_provider}
         if studio_theme_id:
             export_options["studio_theme_id"] = studio_theme_id
@@ -845,6 +954,7 @@ class HighlightsService:
             actor_id,
             allowed_roles={"owner", "contributor"},
         )
+        await self._ensure_no_active_export(trip_id)
         trip_detail = await self.trips_service.get_trip_detail(trip_id, actor_id)
         media_list = await self.media_service.list_trip_media(
             trip_id, actor_id, include_hidden=False

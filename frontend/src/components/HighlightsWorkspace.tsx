@@ -164,6 +164,8 @@ export function HighlightsWorkspace({
   const [selectedAiProvider, setSelectedAiProvider] = useState<AIProvider>("auto");
   const [selectedStudioTheme, setSelectedStudioTheme] = useState<StudioThemeId | "auto">("auto");
   const [autoBusy, setAutoBusy] = useState(false);
+  const [autoStartedAt, setAutoStartedAt] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [previewArtifact, setPreviewArtifact] = useState<{
     artifact: ExportArtifactResponse;
     label: string;
@@ -228,13 +230,19 @@ export function HighlightsWorkspace({
     void loadHighlights();
   }, [loadHighlights]);
 
-  const hasPendingArtifact = useMemo(
-    () =>
-      collections.some((c) =>
-        c.artifacts.some((a) => a.status === "queued" || a.status === "processing"),
-      ),
-    [collections],
-  );
+  const activeExport = useMemo(() => {
+    for (const col of collections) {
+      for (const art of col.artifacts) {
+        if (art.status === "queued" || art.status === "processing") {
+          return { artifact: art, collection: col };
+        }
+      }
+    }
+    return null;
+  }, [collections]);
+
+  const hasPendingArtifact = activeExport !== null;
+  const isGenerating = autoBusy || busy || hasPendingArtifact;
 
   useEffect(() => {
     if (!hasPendingArtifact) return;
@@ -243,6 +251,41 @@ export function HighlightsWorkspace({
     }, 1800);
     return () => clearInterval(timer);
   }, [hasPendingArtifact, loadHighlights]);
+
+  useEffect(() => {
+    if (!hasPendingArtifact && !autoBusy) return;
+    setNowMs(Date.now());
+    const tick = setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => clearInterval(tick);
+  }, [hasPendingArtifact, autoBusy]);
+
+  function getProgressMetrics(
+    format: ExportFormat | "auto_pick",
+    clipCount: number,
+    createdAtIso: string | null,
+  ) {
+    const estSec =
+      format === "auto_pick"
+        ? 30
+        : format === "social_reel_mp4"
+          ? Math.min(75, Math.max(22, Math.round(14 + Math.min(clipCount, 24) * 2.2)))
+          : format === "photo_frame_png"
+            ? 16
+            : 14;
+    const startedMs = createdAtIso
+      ? Date.parse(createdAtIso)
+      : (autoStartedAt ?? nowMs);
+    const elapsedSec = Math.max(0, Math.floor((nowMs - (Number.isFinite(startedMs) ? startedMs : nowMs)) / 1000));
+    const ratio = elapsedSec / estSec;
+    const pct =
+      ratio <= 0.85
+        ? Math.max(6, Math.round((ratio / 0.85) * 82))
+        : Math.min(95, 82 + Math.round((1 - Math.exp(-(ratio - 0.85) * 2.2)) * 13));
+    const remainingSec = Math.max(0, estSec - elapsedSec);
+    return { estSec, elapsedSec, pct, remainingSec };
+  }
 
   function flashNotice(msg: string) {
     setNotice(msg);
@@ -341,7 +384,9 @@ export function HighlightsWorkspace({
   }
 
   async function handleAutoCurateReel() {
+    if (isGenerating) return;
     setAutoBusy(true);
+    setAutoStartedAt(Date.now());
     setError(null);
     try {
       await autoCreateHighlightReel(tripId, {
@@ -359,10 +404,12 @@ export function HighlightsWorkspace({
       setError(err instanceof ApiClientError ? err.message : "Could not auto-curate reel");
     } finally {
       setAutoBusy(false);
+      setAutoStartedAt(null);
     }
   }
 
   async function handleGenerateSocialVideo(collectionId: string) {
+    if (isGenerating) return;
     setBusy(true);
     setError(null);
     try {
@@ -375,7 +422,7 @@ export function HighlightsWorkspace({
         studio_theme_id: selectedStudioTheme === "auto" ? null : selectedStudioTheme,
       });
       await loadHighlights();
-      flashNotice("Rendering 1080p 30fps beat-synced edit with music & SFX…");
+      flashNotice("Rendering 1080p beat-synced edit with music & SFX…");
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Could not render AI video reel");
     } finally {
@@ -384,6 +431,7 @@ export function HighlightsWorkspace({
   }
 
   async function handleGeneratePrintExport(collectionId: string, format: ExportFormat) {
+    if (isGenerating) return;
     setBusy(true);
     setError(null);
     try {
@@ -466,12 +514,23 @@ export function HighlightsWorkspace({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={autoBusy || busy}
+              disabled={isGenerating}
+              title={
+                isGenerating
+                  ? "Wait for the current reel or poster render to finish"
+                  : "Let AI pick and sequence your best photos"
+              }
               onClick={() => void handleAutoCurateReel()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-terracotta)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:opacity-55"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-terracotta)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
             >
               <Wand2 className="h-3.5 w-3.5" />
-              <span>{autoBusy ? "AI Selecting & Editing…" : "AI Auto-Pick & Edit Reel"}</span>
+              <span>
+                {autoBusy
+                  ? "AI Selecting Shots…"
+                  : hasPendingArtifact
+                    ? "Render in Progress…"
+                    : "AI Auto-Pick & Edit Reel"}
+              </span>
             </button>
             <button
               type="button"
@@ -554,6 +613,59 @@ export function HighlightsWorkspace({
           </select>
         </div>
       )}
+
+      {(autoBusy || activeExport) && (() => {
+        const format = activeExport ? activeExport.artifact.export_format : "auto_pick";
+        const label = activeExport
+          ? activeExport.artifact.export_format === "social_reel_mp4"
+            ? "1080p AI Video Reel"
+            : (PRINT_EXPORTS.find((f) => f.format === activeExport.artifact.export_format)?.label ??
+              "Print Export")
+          : "AI Auto-Pick & 1080p Reel";
+        const metrics = getProgressMetrics(
+          format,
+          activeExport?.collection.items.length ?? visiblePhotos.length,
+          activeExport?.artifact.created_at ?? null,
+        );
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className="glass-panel space-y-2.5 rounded-3xl border border-amber-300/80 bg-amber-50/75 px-5 py-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 animate-pulse text-[var(--accent-terracotta)]" />
+                <span className="text-xs font-semibold text-stone-900">
+                  Generating {label}
+                  {activeExport ? ` — ${activeExport.collection.title}` : "…"}
+                </span>
+                <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-950">
+                  {activeExport ? activeExport.artifact.status : "curating"}
+                </span>
+              </div>
+              <span className="font-mono text-[11px] font-medium text-stone-700">
+                {metrics.elapsedSec}s elapsed ·{" "}
+                {metrics.remainingSec > 0
+                  ? `~${metrics.remainingSec}s left`
+                  : "Finalizing…"}
+              </span>
+            </div>
+
+            <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200">
+              <div
+                className="h-full rounded-full bg-[var(--accent-terracotta)] transition-all duration-500 ease-out"
+                style={{ width: `${metrics.pct}%` }}
+              />
+            </div>
+
+            <p className="text-[11px] text-stone-600">
+              One export runs at a time to protect server memory (~{metrics.estSec}s estimated). Other
+              generate buttons unlock automatically as soon as this finishes.
+            </p>
+          </div>
+        );
+      })()}
 
       <AnimatePresence>
         {builderOpen && canEdit && (
@@ -916,12 +1028,17 @@ export function HighlightsWorkspace({
 
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={isGenerating}
+                          title={
+                            isGenerating
+                              ? "Another export is already generating"
+                              : "Render 1080p MP4 reel"
+                          }
                           onClick={() => void handleGenerateSocialVideo(col.id)}
-                          className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-terracotta)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:opacity-50"
+                          className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-terracotta)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
-                          <span>Render 1080p Edit</span>
+                          <span>{hasPendingArtifact ? "Busy Rendering…" : "Render 1080p Edit"}</span>
                         </button>
                       </div>
                     </div>
@@ -939,9 +1056,14 @@ export function HighlightsWorkspace({
                           <button
                             key={exp.format}
                             type="button"
-                            disabled={busy}
+                            disabled={isGenerating}
+                            title={
+                              isGenerating
+                                ? "Wait for active render to complete (1 export at a time)"
+                                : `Generate ${exp.label}`
+                            }
                             onClick={() => void handleGeneratePrintExport(col.id, exp.format)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-warm)] bg-white px-3 py-1.5 text-xs font-medium text-stone-800 transition hover:border-[var(--accent-terracotta)] disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-warm)] bg-white px-3 py-1.5 text-xs font-medium text-stone-800 transition hover:border-[var(--accent-terracotta)] disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <Layers className="h-3.5 w-3.5 text-[var(--accent-terracotta)]" />
                             <span>{exp.label}</span>
@@ -1052,11 +1174,26 @@ export function HighlightsWorkspace({
                             </>
                           ) : vid.error_message ? (
                             <p className="text-[11px] text-red-700">{vid.error_message}</p>
-                          ) : (
-                            <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                              Building beat-synced 1080p edit with music &amp; SFX…
-                            </p>
-                          )}
+                          ) : (() => {
+                            const m = getProgressMetrics("social_reel_mp4", col.items.length, vid.created_at);
+                            return (
+                              <div className="space-y-2 py-4">
+                                <p className="text-center text-xs font-medium text-stone-700">
+                                  Building beat-synced reel…
+                                </p>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                                  <div
+                                    className="h-full rounded-full bg-[var(--accent-terracotta)] transition-all duration-500"
+                                    style={{ width: `${m.pct}%` }}
+                                  />
+                                </div>
+                                <p className="text-center font-mono text-[10px] text-[var(--ink-muted)]">
+                                  {m.elapsedSec}s elapsed ·{" "}
+                                  {m.remainingSec > 0 ? `~${m.remainingSec}s left` : "Encoding MP4…"}
+                                </p>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -1179,9 +1316,25 @@ export function HighlightsWorkspace({
                             </div>
                           ) : art.error_message ? (
                             <p className="text-[11px] text-red-700">{art.error_message}</p>
-                          ) : (
-                            <p className="text-[11px] text-[var(--ink-muted)]">Binding print file…</p>
-                          )}
+                          ) : (() => {
+                            const m = getProgressMetrics(art.export_format, col.items.length, art.created_at);
+                            return (
+                              <div className="space-y-1.5 py-2">
+                                <p className="text-[11px] font-medium text-stone-700">
+                                  Rendering map &amp; print layout…
+                                </p>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                                  <div
+                                    className="h-full rounded-full bg-[var(--accent-terracotta)] transition-all duration-500"
+                                    style={{ width: `${m.pct}%` }}
+                                  />
+                                </div>
+                                <p className="font-mono text-[10px] text-[var(--ink-muted)]">
+                                  {m.elapsedSec}s · {m.remainingSec > 0 ? `~${m.remainingSec}s left` : "Finalizing…"}
+                                </p>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}

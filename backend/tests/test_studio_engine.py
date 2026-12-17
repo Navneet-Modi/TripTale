@@ -12,6 +12,7 @@ from app.domains.highlights.blueprint_loader import DEFAULT_BLUEPRINTS_DIR, Blue
 from app.domains.highlights.map_renderer import catmull_rom_spline, render_route_map_png
 from app.domains.highlights.multi_agent import CopyPackage, _clean_no_ellipsis
 from app.domains.highlights.photo_enhancer import enhance_photo_bytes
+from app.domains.highlights.service import _collect_route_coords
 from app.domains.highlights.themes import STUDIO_THEMES, select_dynamic_theme
 
 
@@ -109,3 +110,32 @@ def test_zero_truncation_clean_clamping() -> None:
     )
     assert len(pkg.subtitle) <= 55 and "..." not in pkg.subtitle
     assert len(pkg.captions[0]) <= 45 and "..." not in pkg.captions[0]
+
+
+def test_collect_route_coords_falls_back_to_collection_photo_gps() -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    m1, m2 = uuid4(), uuid4()
+    items = [SimpleNamespace(stop_id=None, media_id=m1), SimpleNamespace(stop_id=None, media_id=m2)]
+    media_map = {
+        m1: SimpleNamespace(latitude=35.0116, longitude=135.7681),
+        m2: SimpleNamespace(latitude=34.9671, longitude=135.7727),
+    }
+    coords = _collect_route_coords(items, {}, media_map, [])  # type: ignore[arg-type]
+    assert coords == [(35.0116, 135.7681), (34.9671, 135.7727)]
+
+
+@pytest.mark.asyncio
+async def test_route_map_handles_empty_coords_without_fake_city(tmp_path: Path) -> None:
+    png_bytes, source = await render_route_map_png(
+        stops=[],
+        width=320,
+        height=200,
+        style="positron",
+        cache_dir=tmp_path,
+        allow_network=False,
+    )
+    assert source.startswith("topo:")
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        assert img.size == (320, 200)

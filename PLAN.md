@@ -1,227 +1,137 @@
-# TripTale — Architecture & Phased Build Plan
+# TripTale — Architecture & Build Plan
 
 ## 1. Product Vision & Scope Boundaries
 
-**TripTale** is a web application for travelers to relive their trips, capture nostalgia, and turn travel memories into interactive visual stories—clean, emotional, smoothly animated, and effortless to share.
+**TripTale** is a collaborative web application for travelers to relive their trips, capture nostalgia, and turn photos and video clips into interactive visual stories, animated journey maps, studio-grade printable PNG art, and beat-synced 1080p social video reels.
 
-### In Scope (v1)
-1. Multi-photo upload (JPG, PNG, WebP, auto-converted HEIC) with optional client-side **Data Saver Upload Mode**, EXIF GPS/timestamp extraction, and chronological timeline generation.
-2. Flexible segmentation (**Day-wise**, **Activity-wise**, or custom chapters) plus a clean **Photo Album** view toggle.
-3. Animated Journey Map (MapLibre GL JS) with smooth camera easing, animated route drawing, photo pop-ups at stops/moments, playback controls, and bidirectional map/timeline sync.
-4. Group trips with unified timeline/map merging, exact (SHA-256) and near-duplicate (perceptual hash) detection, and **Selective Downloads** (individual or streamed ZIP).
-5. **Personal Stories** filtering a group trip to photos uploaded by or tagged with the viewer.
-6. **Highlights & Shareable Exports** (9:16 Social Stories, Trip Summary Cards, Printable Photo Frame PNG/PDF layouts).
-7. **Food & Cuisine Log** linked to stops and photos.
-8. **Privacy & World Sharing** (`private`, `group`, `public`), shareable slugs, OpenGraph previews, and a public Explore feed.
-9. Foundational necessities: Auth & profiles, trip lifecycle & roles (`owner`, `contributor`, `viewer`), **EXIF-Missing Rescue Tray** & timezone normalization, **Smart Stop Clustering & Route Smoothing**, multi-variant WebP pipeline (originals preserved), and lightweight people tagging.
-10. Pluggable **Nearby Discovery Notifications** module (Phase 7).
+### Implemented Features (In Scope)
+1. **Multi-Photo & Video Clip Upload**: Supports JPG, PNG, WebP, auto-converted HEIC/HEIF photos, and native video clips (`.mp4`, `.mov`, `.m4v`, `.webm` up to 200 MiB) with client-side **Data Saver Upload Mode** (`1600px` WebP compression preserving JPEG EXIF GPS/timestamps), automatic duplicate removal (`SHA-256` exact match + `imagehash` perceptual hash), and multi-variant WebP + 720p fast-start MP4 transcoding (`206` Range streaming).
+2. **EXIF-Missing Rescue Tray & Smart Geocoding**: Batch-assign missing dates, timezones, and GPS pins (using Nominatim + Photon place search/reverse geocoding) so every memory places cleanly on the map.
+3. **AI People & Face Discovery**: On-device OpenCV **YuNet + SFace** face detection & 128-D cosine clustering sorted by photo frequency, with 1-click person naming/merging synced to `media_person_tags`.
+4. **Smart Stop Clustering & Chapters**: Groups placed media by time gap + Haversine centroid distance into stops (`stops` + `stop_media`), applies GPS outlier/jitter route smoothing, supports manual merge/split/reorder, and organizes trips into **Day-wise**, **Activity-wise**, or **Custom** chapters.
+5. **Animated Journey Map (MapLibre GL JS)**: Interactive map with **centripetal Catmull-Rom curved corridors**, smooth ease-in-out camera gliding (`1x`/`2x`/`4x` speeds), docked moment showcase, bidirectional map ↔ timeline sync, and a WebGL2-free `SlippyPlaybackCanvas` fallback.
+6. **Personal Stories & Selective Downloads**: Filter any group trip's gallery, timeline, and animated map to a single traveler (`story_user_id`), and stream selected or filtered photos as an uncompressed **ZIP** (`StreamingResponse`).
+7. **Studio-Grade AI Highlights & 1080p Reels**:
+   - External Markdown **Blueprints** (`BlueprintLoader`) + **Dynamic 8-Theme Engine** (k-means/HSV palette selection) + **Non-Destructive Photo Enhancer** + **OSRM / Spline Real-Tile Route Maps**.
+   - **4-Agent Multi-LLM Pipeline** (*Curator → Designer → Copywriter → Critic* with **Gemini → OpenRouter → Groq** fallback + WCAG contrast & zero-truncation enforcement) rendered via **Playwright Chromium (2× DPI)** into **Story Posters** (`1080×1920`), **Trip Postcards** (`1600×1000`), and **Museum Wall Frames** (`2400×3000`).
+   - **AI Video Reels (`1080p @ 30fps`)** for Instagram Reels (`9:16`), TikTok (`9:16`), and Square Feed (`1:1`) featuring **AI Auto-Pick & Sequence** scaled dynamically to gallery size, OpenCV speed-ramped motion, mixed live video clip weaving, animated route map opener, **Jamendo** instrumental music + **Freesound / ElevenLabs** sound effects (**strictly zero voiceover**).
+8. **Privacy & World Sharing**: Per-trip visibility (`private`, `group`, `public`), `owner`/`contributor`/`viewer` RBAC, selective `shared_media_ids` allow-lists, download locks (`allow_downloads`), shareable `/t/[slug]` OpenGraph pages, and a public `/explore` directory.
 
 ### Strictly Out of Scope
 - Trip planning (itineraries, flights, trains, hotels, pricing, EV charging).
-- Stats dashboards (distance/km, elevation, duration counters, country/state counters).
-- Gamification (points, badges, leaderboards, achievements).
+- Stats dashboards (distance/km, elevation, country/state counters) and gamification (points, badges, leaderboards).
 
 ---
 
 ## 2. Monorepo & Infrastructure Architecture
 
-```
+```text
 TripTale/
-├── docker-compose.yml          # PostgreSQL 16 (named volume + healthcheck)
-├── .env.example / .env         # Root Compose & shared local configuration
-├── .gitignore
+├── docker-compose.yml            # Local PostgreSQL 16 (named volume + healthcheck)
+├── docker-compose.prod.yml       # Production Postgres + Backend Docker Compose stack
+├── render.yaml                   # Render Docker + Managed Postgres blueprint
+├── ARCHITECTURE_DEEP_DIVE.md     # Detailed system architecture & walkthroughs
 ├── PLAN.md
 ├── PROGRESS.md
 ├── backend/
+│   ├── Dockerfile                # Python 3.13 + uv + FFmpeg + OpenCV + Playwright Chromium
+│   ├── start.sh                  # Alembic migration runner + Uvicorn entrypoint
+│   ├── railway.toml              # Railway Dockerfile deploy + /health config
 │   ├── pyproject.toml
 │   ├── alembic.ini
 │   ├── alembic/
-│   │   ├── env.py              # Async SQLAlchemy migration runner
+│   │   ├── env.py                # Async SQLAlchemy migration runner
 │   │   └── versions/
 │   ├── app/
-│   │   ├── main.py             # FastAPI factory, lifespan, CORS, domain routers
+│   │   ├── main.py               # FastAPI factory, lifespan, CORS, domain routers
+│   │   ├── highlights/blueprints/# External runtime Markdown styling & AI blueprints
 │   │   ├── core/
-│   │   │   ├── config.py       # pydantic-settings configuration
-│   │   │   ├── database.py     # AsyncEngine, async_sessionmaker, Base, get_db
-│   │   │   ├── security.py     # Argon2 hashing, JWT encode/decode helpers
-│   │   │   ├── storage.py      # StorageBackend ABC + LocalFilesystem + S3-compatible
-│   │   │   ├── jobs.py         # JobRunner interface + FastAPI BackgroundTasks impl
-│   │   │   └── exceptions.py   # Domain exception hierarchy + HTTP handlers
+│   │   │   ├── config.py         # pydantic-settings configuration + URL/CORS validators
+│   │   │   ├── database.py       # AsyncEngine, async_sessionmaker, Base, get_db
+│   │   │   ├── security.py       # Argon2id hashing, JWT + 15-min bucketed HMAC URLs
+│   │   │   ├── storage.py        # StorageBackend ABC + LocalStorageBackend + S3StorageBackend
+│   │   │   ├── jobs.py           # JobRunner protocol + FastAPIJobRunner (BackgroundTasks)
+│   │   │   └── exceptions.py     # Domain exception hierarchy + HTTP handlers
 │   │   └── domains/
-│   │       ├── auth/           # router, service, models, schemas, dependencies
-│   │       ├── trips/          # router, service, models, schemas, dependencies
-│   │       ├── media/          # router, service, models, schemas, dependencies
-│   │       ├── timeline/       # router, service, models, schemas, dependencies
-│   │       ├── food/           # router, service, models, schemas, dependencies
-│   │       ├── highlights/     # router, service, models, schemas, dependencies
-│   │       ├── sharing/        # router, service, models, schemas, dependencies
-│   │       └── discovery/      # router, service, models, schemas, dependencies
-│   └── tests/
-│       ├── conftest.py
-│       └── test_health.py
+│   │       ├── auth/             # router, service, models, schemas, dependencies
+│   │       ├── trips/            # router, service, models, schemas, dependencies
+│   │       ├── media/            # router, service, models, schemas, pipeline, video_pipeline, faces
+│   │       ├── timeline/         # router, service, models, schemas, clustering, dependencies
+│   │       ├── highlights/       # router, service, multi_agent, ai_director, themes, html/video/map/audio renderers
+│   │       └── sharing/          # router, service, models, schemas, dependencies
+│   └── tests/                    # 37 pytest integration & studio engine unit tests
 └── frontend/
     ├── package.json
     ├── tsconfig.json
     ├── next.config.ts
     ├── scripts/
-    │   └── generate-api-types.mjs  # Generates src/types/api.generated.ts from FastAPI OpenAPI
+    │   └── generate-api-types.mjs # Generates src/types/api.generated.ts from FastAPI OpenAPI
     └── src/
-        ├── app/                    # Next.js App Router pages
-        ├── components/             # Reusable UI & motion primitives
+        ├── app/                  # Next.js 15 App Router pages (/trips, /trips/[tripId], /explore, /t/[slug])
+        ├── components/           # TripMediaWorkspace, TripTimelineView, JourneyPlaybackMap, HighlightsWorkspace
         ├── lib/
-        │   ├── motion-tokens.ts    # Centralized Framer Motion spring/easing/reduced-motion config
-        │   └── api-client.ts       # Typed fetch wrapper
+        │   ├── motion-tokens.ts  # Centralized Framer Motion tokens (reduced-motion safe)
+        │   ├── map-geometry.ts   # Catmull-Rom splines, Haversine zoom, cubic glide/dwell math
+        │   ├── client-image-prep.ts # Client EXIF hint parser + 1600px Data Saver WebP compression
+        │   └── api-client.ts     # Typed fetch wrapper + LAN hostname resolution + ZIP streamer
         └── types/
-            └── api.generated.ts    # Generated from backend OpenAPI schema
+            └── api.generated.ts  # Auto-generated from FastAPI OpenAPI schema
 ```
 
 ### Infrastructure & Adapters
-- **Database**: PostgreSQL 16 via Docker Compose (`postgres:16-alpine`), persistent volume `triptale_pgdata`, health check via `pg_isready`. Host port defaults to `5433` (configurable via `POSTGRES_PORT`) to avoid collisions with local Postgres instances on `5432`.
+- **Database**: PostgreSQL 16 (`postgres:16-alpine`), Async SQLAlchemy 2.0 + `asyncpg`, Alembic migrations.
 - **StorageBackend**:
-  - `LocalStorageBackend`: stores files under `STORAGE_LOCAL_DIR` and serves/streams securely via backend endpoints.
-  - `S3StorageBackend`: `boto3`/`aioboto3`-compatible adapter (Cloudflare R2, MinIO, AWS S3) configured via endpoint URL, bucket, access key, and secret key.
+  - `LocalStorageBackend`: stores files on persistent local/volume disk (`/data/storage_local` in production) and serves via HMAC-signed URLs + HTTP `206` Range streaming.
+  - `S3StorageBackend`: `boto3`-compatible adapter for Cloudflare R2 / AWS S3 / MinIO.
 - **Background Jobs**:
-  - `JobRunner` protocol (`enqueue(fn, *args, **kwargs)`) backed by FastAPI `BackgroundTasks` in v1, swappable to ARQ/Celery without touching domain code.
+  - `JobRunner` protocol (`enqueue(fn, *args, **kwargs)`) backed by FastAPI `BackgroundTasks`, cleanly swappable to ARQ/Celery workers.
 
 ---
 
 ## 3. Domain-Driven Module Boundaries
 
-Every feature lives in `backend/app/domains/<domain>/` with five standard files:
+Every domain lives in `backend/app/domains/<domain>/` with clear layer separation:
 - `models.py` — SQLAlchemy 2.0 ORM models owned exclusively by that domain.
-- `schemas.py` — Pydantic v2 request/response DTOs.
-- `service.py` — Business logic and cross-domain service interfaces.
-- `dependencies.py` — FastAPI dependency providers (auth guards, trip role guards, service factories).
-- `router.py` — Thin HTTP handlers delegating exclusively to `service.py`.
-
-### Cross-Domain Communication Rules
-1. **No foreign table queries**: Domain A never imports Domain B's SQLAlchemy `models.py` to execute direct queries.
-2. **Service-to-service contracts**: Domain A calls an explicit method or read-only DTO query on Domain B's `service.py` (injected via FastAPI dependencies or service composition).
-3. **Database foreign keys**: Foreign keys reference `table.id` strings/UUIDs cleanly at the SQL schema level while keeping ORM relationships scoped inside their owning domain (or read via service DTOs).
-4. **Pluggable Discovery**: `discovery` observes visited stop coordinates through `timeline`/`trips` service interfaces and stores its own suggestions/notifications cleanly; removing `discovery` leaves all other domains unaffected.
+- `schemas.py` — Pydantic v2 request/response DTOs driving OpenAPI type generation.
+- `service.py` — Business logic, RBAC enforcement, external API calls, and cross-domain contracts.
+- `dependencies.py` — FastAPI dependency providers & test override seams.
+- `router.py` — Thin HTTP handlers delegating to `service.py`.
 
 ### Domain Ownership Map
 | Domain | Responsibilities | Owned Tables |
 | :--- | :--- | :--- |
-| `auth` | Registration, Argon2 password login, JWT access/refresh tokens, Google OAuth/OIDC, user profile & avatar | `users`, `refresh_tokens`, `oauth_accounts` |
-| `trips` | Trip CRUD, lifecycle (`active`/`archived`), cover media reference, membership roles (`owner`/`contributor`/`viewer`), invite links/codes | `trips`, `trip_members`, `trip_invites` |
-| `media` | Upload pipeline, HEIC→WebP/JPEG conversion, EXIF extraction (GPS, captured_at, timezone offset), SHA-256 + pHash dedup, multi-variant storage (`original`, `display`, `thumb`), rescue tray state, people tags, selective ZIP streaming | `media_items`, `media_variants`, `media_person_tags` |
-| `timeline` | Smart stop clustering (time + Haversine distance), route smoothing, stop merge/split/reorder, chapters (`day`, `activity`, `custom`), stop-to-media associations | `chapters`, `stops`, `stop_media` |
-| `food` | Dishes, street food, cafes, cuisine tags, tasting notes linked to stops and/or media items | `food_logs` |
-| `highlights` | Curated highlight collections, ordered highlight items, export jobs & generated 9:16 story / summary card / printable photo frame PNG/PDF artifacts | `highlight_collections`, `highlight_items`, `export_artifacts` |
-| `sharing` | Trip visibility (`private`/`group`/`public`), unique share slugs, public Explore feed queries, OpenGraph metadata DTOs | `trip_share_settings` |
-| `discovery` | Pluggable nearby unvisited/newly opened spot recommendations relative to trip stops and notification inbox | `discovery_notifications`, `discovery_preferences` |
+| `auth` | Email/password signup & login (Argon2id), JWT access/refresh rotation with replay revocation, profile & avatar WebP | `users`, `refresh_tokens` |
+| `trips` | Trip CRUD, lifecycle (`active`/`archived`), cover media, membership roles (`owner`/`contributor`/`viewer`), invite codes | `trips`, `trip_members`, `trip_invites` |
+| `media` | Photo + video upload, HEIC→WebP, 720p video transcode + `206` streaming, EXIF extraction, SHA-256 + pHash dedup, Rescue Tray, YuNet/SFace face clustering, person tags, Nominatim/Photon geocoding, selective ZIP streaming | `media_items`, `media_variants`, `media_person_tags`, `face_clusters`, `media_faces` |
+| `timeline` | Smart stop clustering (time + Haversine), route smoothing, stop merge/split/reorder, `day`/`activity`/`custom` chapters, playback GeoJSON & `story_user_id` cuts | `chapters`, `stops`, `stop_media` |
+| `highlights` | Curated collections, Blueprint-guided 4-agent AI PNG exports (Postcards, Story Posters, Wall Frames via Playwright Chromium), 1080p beat-cut MP4 reels (FFmpeg + Jamendo/Freesound/ElevenLabs audio) | `highlight_collections`, `highlight_items`, `export_artifacts` |
+| `sharing` | Trip visibility (`private`/`group`/`public`), unique share slugs, `shared_media_ids` selective sharing, download locks, `/explore` & OpenGraph public bundles | `trip_share_settings` |
 
 ---
 
-## 4. Complete Database Schema (PostgreSQL + UUID PKs + Timestamps)
+## 4. Core Database Schema (PostgreSQL + UUID PKs + Timestamps)
 
-All tables use `UUID` primary keys (`uuid.uuid4`), `created_at` / `updated_at` (`TIMESTAMPTZ`), and indexed foreign keys.
+All tables use `UUID` primary keys (`uuid.uuid4`), `created_at` / `updated_at` (`TIMESTAMPTZ`), and indexed foreign keys (`CASCADE` / `SET NULL`).
 
-### `auth`
-- `users`: `id`, `email` (unique), `password_hash` (nullable for OAuth-only), `display_name`, `avatar_url`, `is_active`, `created_at`, `updated_at`.
-- `oauth_accounts`: `id`, `user_id` (FK `users.id`), `provider` (`google`), `provider_subject` (unique per provider), `email`, `created_at`.
-- `refresh_tokens`: `id`, `user_id` (FK `users.id`), `token_hash` (unique), `expires_at`, `revoked_at`, `created_at`.
-
-### `trips`
-- `trips`: `id`, `owner_id` (FK `users.id`), `title`, `description`, `start_date`, `end_date`, `default_timezone` (IANA string, e.g. `Asia/Tokyo`), `cover_media_id` (nullable UUID), `status` (`active` | `archived`), `created_at`, `updated_at`.
-- `trip_members`: `id`, `trip_id` (FK `trips.id`), `user_id` (FK `users.id`), `role` (`owner` | `contributor` | `viewer`), `joined_at`, unique `(trip_id, user_id)`.
-- `trip_invites`: `id`, `trip_id` (FK `trips.id`), `created_by` (FK `users.id`), `code` (unique), `role` (`contributor` | `viewer`), `expires_at`, `max_uses`, `use_count`, `revoked_at`, `created_at`.
-
-### `media` (Photo-Only v1, Video-Ready Schema)
-- `media_items`:
-  - `id`, `trip_id` (FK `trips.id`), `uploader_id` (FK `users.id`)
-  - `media_type` (`photo` | `video`, default `photo` for v1)
-  - `processing_status` (`pending` | `processing` | `ready` | `failed`)
-  - `rescue_status` (`placed` | `needs_location` | `needs_timestamp` | `needs_both`)
-  - `original_filename`, `mime_type`, `byte_size`, `width`, `height`, `duration_seconds` (nullable for future video)
-  - `sha256_hash` (indexed per trip), `perceptual_hash` (64-bit hex pHash for near-duplicate detection), `duplicate_of_id` (nullable self-FK)
-  - `captured_at_utc` (`TIMESTAMPTZ`, nullable), `captured_tz_offset_minutes` (nullable `INT`), `exif_raw` (`JSONB` extensible camera/video metadata)
-  - `latitude` (`DOUBLE PRECISION`, nullable), `longitude` (`DOUBLE PRECISION`, nullable)
-  - `caption`, `is_hidden`, `created_at`, `updated_at`
-- `media_variants`:
-  - `id`, `media_id` (FK `media_items.id`), `variant_type` (`original` | `display` | `thumb` | `poster` | `transcoded_720p`)
-  - `storage_key`, `mime_type`, `byte_size`, `width`, `height`, `created_at`, unique `(media_id, variant_type)`
-- `media_person_tags`:
-  - `id`, `media_id` (FK `media_items.id`), `user_id` (FK `users.id`, nullable for non-registered/future face-cluster labels), `display_label`, `tagged_by` (FK `users.id`), `created_at`
-
-### `timeline`
-- `chapters`: `id`, `trip_id` (FK `trips.id`), `title`, `chapter_type` (`day` | `activity` | `custom`), `activity_tag` (nullable, e.g. `trek`, `beach`, `cafe`), `sort_order`, `start_at`, `end_at`, `created_at`, `updated_at`.
-- `stops`: `id`, `trip_id` (FK `trips.id`), `chapter_id` (FK `chapters.id`, nullable), `title`, `place_name`, `latitude`, `longitude`, `smoothed_latitude`, `smoothed_longitude`, `arrived_at`, `departed_at`, `sort_order`, `is_manual_override` (`BOOLEAN`), `created_at`, `updated_at`.
-- `stop_media`: `id`, `stop_id` (FK `stops.id`), `media_id` (FK `media_items.id`), `sort_order`, unique `(stop_id, media_id)`.
-
-### `food`
-- `food_logs`: `id`, `trip_id` (FK `trips.id`), `stop_id` (FK `stops.id`, nullable), `media_id` (FK `media_items.id`, nullable), `author_id` (FK `users.id`), `dish_name`, `venue_name`, `cuisine_type`, `category` (`street_food` | `cafe` | `restaurant` | `snack` | `drink` | `other`), `notes`, `latitude`, `longitude`, `eaten_at`, `created_at`, `updated_at`.
-
-### `highlights`
-- `highlight_collections`: `id`, `trip_id` (FK `trips.id`), `created_by` (FK `users.id`), `title`, `subtitle`, `theme` (`nostalgic_film` | `clean_editorial` | `warm_postcard`), `created_at`, `updated_at`.
-- `highlight_items`: `id`, `collection_id` (FK `highlight_collections.id`), `media_id` (FK `media_items.id`), `stop_id` (FK `stops.id`, nullable), `caption_override`, `sort_order`, `created_at`.
-- `export_artifacts`: `id`, `collection_id` (FK `highlight_collections.id`), `export_format` (`story_9x16_png` | `summary_card_png` | `photo_frame_png` | `photo_frame_pdf`), `status` (`queued` | `processing` | `ready` | `failed`), `storage_key`, `mime_type`, `error_message`, `created_at`, `updated_at`.
-
-### `sharing`
-- `trip_share_settings`: `id`, `trip_id` (FK `trips.id`, unique), `visibility` (`private` | `group` | `public`), `share_slug` (unique, nullable), `allow_downloads` (`BOOLEAN`), `og_title`, `og_description`, `published_at`, `created_at`, `updated_at`.
-
-### `discovery` (Pluggable)
-- `discovery_preferences`: `id`, `user_id` (FK `users.id`, unique), `enabled` (`BOOLEAN`), `radius_km` (`FLOAT`), `updated_at`.
-- `discovery_notifications`: `id`, `user_id` (FK `users.id`), `trip_id` (FK `trips.id`), `anchor_stop_id` (UUID), `place_name`, `category`, `latitude`, `longitude`, `summary`, `is_newly_opened` (`BOOLEAN`), `is_read` (`BOOLEAN`), `dismissed_at`, `created_at`.
+- **`auth`**: `users` (`email` unique, `password_hash`, `display_name`, `avatar_url`, `is_active`), `refresh_tokens` (`token_hash` unique, `expires_at`, `revoked_at`).
+- **`trips`**: `trips` (`owner_id`, `title`, `description`, `start_date`, `end_date`, `default_timezone`, `cover_media_id`, `status`), `trip_members` (`trip_id`, `user_id`, `role`), `trip_invites` (`code` unique, `role`, `expires_at`, `max_uses`, `use_count`).
+- **`media`**:
+  - `media_items` (`media_type` `photo`|`video`, `processing_status`, `rescue_status`, `sha256_hash`, `perceptual_hash`, `duplicate_of_id`, `captured_at_utc`, `captured_tz_offset_minutes`, `exif_raw` JSONB, `latitude`, `longitude`, `duration_seconds`, `is_hidden`, `faces_scanned`)
+  - `media_variants` (`original` | `display` | `thumb` | `poster` | `transcoded_720p`)
+  - `media_person_tags`, `face_clusters`, and `media_faces` (`embedding` 128-D JSONB, bounding box, `crop_storage_key`).
+- **`timeline`**: `chapters` (`day` | `activity` | `custom`), `stops` (raw + `smoothed_latitude`/`smoothed_longitude`, `is_manual_override`), `stop_media` (ordered join table).
+- **`highlights`**: `highlight_collections`, `highlight_items`, `export_artifacts` (`story_9x16_png` | `summary_card_png` | `photo_frame_png` | `social_reel_mp4`, `export_options` JSONB).
+- **`sharing`**: `trip_share_settings` (`visibility`, `share_slug` unique, `allow_downloads`, `shared_media_ids` JSONB, `og_title`, `og_description`, `published_at`).
 
 ---
 
-## 5. Phased Implementation Roadmap (Phases 0–7)
+## 5. Phased Implementation Summary
 
-### Phase 0 — Monorepo Foundation & Contract Pipeline
-- **Scope**:
-  - Root `docker-compose.yml` (PostgreSQL 16 + volume + healthcheck) and `.env.example` / `.env`.
-  - Backend `/backend` with `pyproject.toml`, `pydantic-settings` config, Async SQLAlchemy 2.0 + `asyncpg`, Alembic async setup + baseline migration, `StorageBackend` (Local + S3 adapter), `JobRunner`, Argon2/JWT security primitives, domain package skeletons (`auth`, `trips`, `media`, `timeline`, `food`, `highlights`, `sharing`, `discovery`), FastAPI `/api/v1/health` (verifying app + DB connectivity), and `pytest` harness.
-  - Frontend `/frontend` with Next.js App Router, TypeScript, Tailwind CSS, Framer Motion + centralized `src/lib/motion-tokens.ts` (respecting `prefers-reduced-motion`), OpenAPI-to-TypeScript generation script (`npm run generate:types`), typed API client, and a clean initial landing page querying live `/api/v1/health`.
-  - `PROGRESS.md` documenting setup and verification.
-- **Verification Gate**: Postgres healthy, `alembic upgrade head` clean, `pytest` green, OpenAPI TS generation matches committed types, `tsc --noEmit` + `eslint` + `next build` pass, live `/health` + frontend smoke test green.
-
-### Phase 1 — Auth, Profiles, Trips & Group Roles
-- **Scope**:
-  - Email/password signup & login (Argon2 + JWT access/refresh rotation), Google OAuth/OIDC callback flow (plus testable provider abstraction), user profile edit & avatar upload/URL.
-  - Trips CRUD (create, list, edit, archive, cover photo selection), `trip_members` (`owner`, `contributor`, `viewer`) role enforcement, and invite link/code creation + redemption.
-  - Frontend Auth UI (Sign In / Sign Up / Profile), Trips Dashboard, Trip Creation modal, Member & Invite management drawer.
-- **Verification Gate**: Full auth/trip/role/invite pytest suite (including RBAC negative tests), OpenAPI TS sync, frontend build, live smoke test across auth + trip flows.
-
-### Phase 2 — Media Upload, EXIF/HEIC Pipeline, Deduplication & Rescue Tray
-- **Scope**:
-  - Multi-photo upload endpoint + client-side **Data Saver Upload Mode** (optional browser canvas resize/WebP compression before upload).
-  - Background media pipeline using `Pillow` + `pillow-heif`: HEIC→JPEG/WebP, auto-orientation from EXIF, EXIF GPS + timestamp + timezone extraction, `original` + `display` (WebP) + `thumb` (WebP) variants via `StorageBackend`.
-  - Exact dedup via `SHA-256` and near-duplicate detection via `imagehash` pHash with UI warning/choice ("Keep anyway" / "Skip duplicate").
-  - **EXIF-Missing Rescue Tray**: API + UI drawer for photos lacking GPS and/or timestamp to batch-assign date/timezone or drop a map pin.
-- **Verification Gate**: Pipeline unit & integration tests (HEIC/JPEG/PNG, EXIF extraction, exact & pHash dedup, rescue placement), OpenAPI sync, frontend build, live multi-photo upload smoke test.
-
-### Phase 3 — Smart Stop Clustering, Chapters, Album Mode & Unified Group Timeline
-- **Scope**:
-  - Clustering algorithm grouping `placed` media by time gap + Haversine distance into `stops`, plus route smoothing (noise filtering / outlier dampening) and manual merge, split, and reorder endpoints.
-  - Flexible `chapters` (`day`, `activity`, `custom`) with assignment and reordering.
-  - Unified Group Timeline merging all members' placed photos chronologically with contributor attribution, plus clean **Timeline View / Photo Album View** toggle on the frontend.
-- **Verification Gate**: Clustering, merge/split/reorder, and chapter tests; OpenAPI sync; frontend build; live timeline & album smoke test.
-
-### Phase 4 — Animated Journey Map (MapLibre GL JS)
-- **Scope**:
-  - Timeline playback payload endpoint returning smoothed route GeoJSON, ordered stops, and lightweight media thumb markers.
-  - MapLibre GL JS interactive map component driven by `motion-tokens`: smooth `flyTo`/camera easing along the route, animated route line progress, photo pop-up markers at stops/moments, playback controls (Play/Pause, 1x/2x/4x speed, scrubber), and bidirectional click-to-sync between map markers and timeline cards.
-- **Verification Gate**: Route GeoJSON & playback API tests, OpenAPI sync, frontend build (MapLibre SSR-safe dynamic client loading), live map playback smoke test.
-
-### Phase 5 — People Tagging, Personal Stories, Selective Downloads & Food Log
-- **Scope**:
-  - Lightweight people tagging (`media_person_tags`) for trip members (and display labels).
-  - **Personal Story** toggle on trips: filters timeline, album, and animated journey map to photos uploaded by or tagged with the selected user.
-  - **Selective Downloads**: filter by contributor/day/stop or manual selection → individual original download or memory-safe streaming ZIP endpoint (`zipstream-ng` / streaming generator).
-  - **Food & Cuisine Log**: CRUD + dish/cafe/street food tagging linked to stops/photos, surfaced directly on stop cards and a dedicated trip Food Log tab.
-- **Verification Gate**: People tag, Personal Story filter, streaming ZIP integrity, and Food Log tests; OpenAPI sync; frontend build; live smoke test.
-
-### Phase 6 — Highlights Builder, Shareable Exports & Privacy / World Sharing
-- **Scope**:
-  - Highlights collection builder (select favorite moments, theme, custom captions, order).
-  - Modular export renderer generating high-res **Instagram/Social Story (9:16 PNG)**, **Trip Summary Card (PNG)**, and **Printable Photo Frame (PNG & PDF)** with route snapshot, title/dates, and curated photos.
-  - Per-trip privacy controls (`private`, `group`, `public`), shareable slugs (`/t/[slug]`), OpenGraph metadata (`generateMetadata` in Next.js), and Public Explore feed (`/explore`).
-- **Verification Gate**: Export rendering tests (valid PNG/PDF bytes & dimensions), privacy/ACL tests (private vs group vs public), OpenAPI sync, frontend build, live export + public share smoke test.
-
-### Phase 7 — Pluggable Nearby Discovery & End-to-End Polish
-- **Scope**:
-  - Decoupled `discovery` module: computes unvisited/newly opened nearby spots relative to trip stop coordinates via a pluggable provider interface, generates user notifications, and supports opt-in preferences & dismiss/mark-read actions.
-  - Full UI polish, accessibility & `prefers-reduced-motion` audit, bundle/image optimization check, and complete end-to-end regression suite across Phases 0–7.
-- **Verification Gate**: Discovery isolation & notification tests, full regression suite, contract sync, frontend build, comprehensive live E2E smoke test.
+- **Phase 0 — Monorepo Foundation & Type-Sync Contract**: Docker Postgres 16, Async SQLAlchemy 2.0 + Alembic, `StorageBackend` + `JobRunner`, Next.js 15 + Framer Motion `motion-tokens`, OpenAPI → TypeScript generator (`check:types-sync`), and `/health` check.
+- **Phase 1 — Auth, Profiles, Trips & RBAC**: Argon2id auth + rotating JWT sessions, user profile/avatar WebP uploads, Trips CRUD/archive, `owner`/`contributor`/`viewer` RBAC, and shareable invite codes.
+- **Phase 2 — Media Upload, EXIF/HEIC Pipeline, Auto-Dedup, Faces & Rescue Tray**: Client Data Saver `1600px` WebP compression with binary JPEG EXIF preservation, HEIC→WebP conversion, SHA-256 + perceptual pHash automatic deduplication, EXIF-Missing Rescue Tray + Nominatim/Photon geocoding, and frequency-sorted OpenCV YuNet/SFace face clustering.
+- **Phase 3 — Smart Stop Clustering & Chapters**: Haversine + time-gap clustering, GPS spike/jitter smoothing, day/activity chapters, and manual stop merge/split/reorder.
+- **Phase 4 — Animated Journey Map**: MapLibre GL JS playback with centripetal Catmull-Rom curved corridors, smooth ease-in-out camera motion, docked moment showcase, bidirectional map ↔ timeline sync, and `SlippyPlaybackCanvas` fallback.
+- **Phase 5 — People Tagging, Personal Stories & Selective Downloads**: Filter trips by contributor/tagged person (`story_user_id`), and stream selected/filtered ZIP archives (`StreamingResponse`).
+- **Phase 6 — Studio-Grade Highlights Engine & World Sharing**: Runtime `.md` Blueprints, Dynamic 8-Theme Engine, Photo Enhancer, OSRM/spline real-tile route maps, 4-agent LLM pipeline (Gemini → OpenRouter → Groq), Playwright 2× DPI PNG exports (Postcards, Story Posters, Gallery Wall Frames), 1080p beat-cut MP4 reels (Jamendo music + Freesound/ElevenLabs SFX, zero voiceover, mixed video+photo weaving, memory-streaming renderer), plus privacy/slug controls (`/explore`, `/t/[slug]`).
+- **Phase 7 — Native Video Clip Pipeline & Production Deployment**: Native `.mp4`/`.mov`/`.m4v`/`.webm` upload + 720p transcoding + `206` Range streaming, persistent tab state in workspace UI, and production Docker/Railway/Vercel configs ([`backend/Dockerfile`](backend/Dockerfile), [`backend/railway.toml`](backend/railway.toml), [`render.yaml`](render.yaml), [`docker-compose.prod.yml`](docker-compose.prod.yml)).

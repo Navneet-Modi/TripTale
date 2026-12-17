@@ -1021,9 +1021,11 @@ export function TripMediaWorkspace({
 
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-stone-800">
-              {item.caption || item.original_filename}
-            </p>
+            {item.caption && (
+              <p className="truncate text-xs font-medium text-stone-800">
+                {item.caption}
+              </p>
+            )}
             <p className="truncate text-[11px] text-[var(--ink-muted)]">
               {item.captured_at_utc
                 ? new Date(item.captured_at_utc).toLocaleDateString()
@@ -1987,7 +1989,9 @@ export function TripMediaWorkspace({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="truncate text-base font-semibold text-stone-900">
-                        {activePhoto.original_filename}
+                        {activePhoto.caption ||
+                          activePhoto.place_name ||
+                          (activePhoto.media_type === "video" ? "Video Clip" : "Trip Photo")}
                       </h3>
                       <p className="text-xs text-[var(--ink-muted)]">
                         By {activePhoto.uploader_name}

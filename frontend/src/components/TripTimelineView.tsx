@@ -1246,7 +1246,9 @@ export function TripTimelineView({
               </AnimatePresence>
               <div className="flex items-center justify-between gap-4 bg-stone-950 px-5 py-3 text-xs text-stone-300">
                 <span>
-                  {lightboxPhoto.caption || lightboxPhoto.original_filename} ·{" "}
+                  {lightboxPhoto.caption || lightboxPhoto.place_name
+                    ? `${lightboxPhoto.caption || lightboxPhoto.place_name} · `
+                    : ""}
                   {lightboxPhoto.uploader_name}
                   {lightboxPhotos.length > 1 && lightboxIndex >= 0
                     ? ` (${lightboxIndex + 1} / ${lightboxPhotos.length})`

@@ -332,7 +332,7 @@ export function PublicTripStoryView({ bundle, slug }: PublicTripStoryViewProps) 
               />
             )}
             <div className="flex items-center justify-between px-2 pt-2 text-xs text-stone-300">
-              <span>{lightboxPhoto.caption || lightboxPhoto.place_name || lightboxPhoto.original_filename}</span>
+              <span>{lightboxPhoto.caption || lightboxPhoto.place_name || "Trip Memory"}</span>
               {share.allow_downloads && lightboxPhoto.original_url && (
                 <a
                   href={resolveApiAssetUrl(lightboxPhoto.original_url) ?? "#"}

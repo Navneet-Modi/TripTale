@@ -251,8 +251,8 @@ def _build_postcard_html(data: HtmlRenderInput, *, include_fonts: bool) -> str:
         </p>
       </div>
 
-      <div style="position:relative; height:166px; border-radius:12px; overflow:hidden; border:1px solid var(--border); box-shadow: 0 8px 18px -10px rgba(0,0,0,0.25);">
-        <img src="{map_uri}" alt="Route map" style="width:100%; height:100%; object-fit:cover; display:block;" />
+      <div style="position:relative; height:166px; border-radius:12px; overflow:hidden; border:1px solid var(--border); background:var(--surface); box-shadow: 0 8px 18px -10px rgba(0,0,0,0.25);">
+        <img src="{map_uri}" alt="Route map" style="width:100%; height:100%; object-fit:contain; display:block;" />
       </div>
 
       <div>
@@ -333,8 +333,8 @@ def _build_wall_frame_html(data: HtmlRenderInput, *, include_fonts: bool) -> str
           </p>
         </div>
 
-        <div style="height:170px; width:220px; border-radius:10px; overflow:hidden; border:1px solid var(--border);">
-          <img src="{map_uri}" alt="Route mini map" style="width:100%; height:100%; object-fit:cover; display:block;" />
+        <div style="height:170px; width:220px; border-radius:10px; overflow:hidden; border:1px solid var(--border); background:var(--surface);">
+          <img src="{map_uri}" alt="Route mini map" style="width:100%; height:100%; object-fit:contain; display:block;" />
         </div>
       </div>
     </div>
@@ -420,8 +420,8 @@ def _build_story_poster_html(data: HtmlRenderInput, *, include_fonts: bool) -> s
   </div>
 
   <div style="position:relative; z-index:5; display:grid; grid-template-columns:156px 1fr; gap:14px; align-items:center; padding:12px; border-radius:16px; background:var(--surface); border:1px solid var(--border); box-shadow:0 10px 24px -12px rgba(0,0,0,0.22);">
-    <div style="height:122px; border-radius:10px; overflow:hidden; border:1px solid var(--border);">
-      <img src="{map_uri}" alt="Route map" style="width:100%; height:100%; object-fit:cover; display:block;" />
+    <div style="height:122px; border-radius:10px; overflow:hidden; border:1px solid var(--border); background:var(--surface);">
+      <img src="{map_uri}" alt="Route map" style="width:100%; height:100%; object-fit:contain; display:block;" />
     </div>
     <div style="display:flex; flex-direction:column; gap:6px; min-width:0;">
       <span style="font-size:9px; font-weight:700; letter-spacing:0.18em; text-transform:uppercase; color:var(--accent);">
