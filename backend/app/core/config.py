@@ -3,6 +3,7 @@
 import json
 from functools import lru_cache
 from typing import Annotated, Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -58,9 +59,27 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             trimmed = value.strip()
             if trimmed.startswith("postgres://"):
-                return "postgresql+asyncpg://" + trimmed.removeprefix("postgres://")
-            if trimmed.startswith("postgresql://"):
-                return "postgresql+asyncpg://" + trimmed.removeprefix("postgresql://")
+                trimmed = "postgresql+asyncpg://" + trimmed.removeprefix("postgres://")
+            elif trimmed.startswith("postgresql://"):
+                trimmed = "postgresql+asyncpg://" + trimmed.removeprefix("postgresql://")
+
+            if trimmed.startswith("postgresql+asyncpg://") and "?" in trimmed:
+                parts = urlsplit(trimmed)
+                params = parse_qsl(parts.query, keep_blank_values=True)
+                has_ssl = any(k.lower() == "ssl" for k, _ in params)
+                cleaned: list[tuple[str, str]] = []
+                for key, val in params:
+                    lowered = key.lower()
+                    if lowered == "channel_binding":
+                        # asyncpg rejects psycopg's channel_binding parameter
+                        continue
+                    if lowered == "sslmode":
+                        if not has_ssl:
+                            cleaned.append(("ssl", val))
+                            has_ssl = True
+                        continue
+                    cleaned.append((key, val))
+                return urlunsplit(parts._replace(query=urlencode(cleaned)))
             return trimmed
         return value
 
@@ -88,6 +107,8 @@ class Settings(BaseSettings):
     freesound_api_key: str = ""
     elevenlabs_api_key: str = ""
     hf_token: str = ""
+    # Render 720p reels to fit comfortably inside constrained 512 MB containers
+    reel_low_memory_mode: bool = False
 
 
 @lru_cache

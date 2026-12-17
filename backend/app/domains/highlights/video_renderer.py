@@ -10,6 +10,7 @@ import tempfile
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -161,6 +162,14 @@ def _load_video_font(size: int, *, serif: bool = False, bold: bool = False) -> I
     return ImageFont.load_default(size=size)
 
 
+@lru_cache(maxsize=4)
+def _vignette_mask(h: int, w: int) -> np.ndarray:
+    """Cache radial vignette float32 mask per output resolution."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dist2 = ((xx / w - 0.5) * 1.85) ** 2 + ((yy / h - 0.5) * 1.85) ** 2
+    return np.clip(1.0 - 0.24 * dist2, 0.62, 1.0)[:, :, None]
+
+
 def _apply_cinema_grade(rgb_np: np.ndarray, grade: ColorGrade) -> np.ndarray:
     """High-contrast film LUT curves, split-toning, and subtle natural lens vignette."""
     arr = rgb_np.astype(np.float32) / 255.0
@@ -182,58 +191,111 @@ def _apply_cinema_grade(rgb_np: np.ndarray, grade: ColorGrade) -> np.ndarray:
         arr = np.clip(arr * 1.04 - 0.01, 0.0, 1.0)
 
     h, w, _ = arr.shape
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    dist2 = ((xx / w - 0.5) * 1.85) ** 2 + ((yy / h - 0.5) * 1.85) ** 2
-    vignette = np.clip(1.0 - 0.24 * dist2, 0.62, 1.0)[:, :, None]
-    return np.clip(arr * vignette * 255.0, 0, 255).astype(np.uint8)
+    vignette = _vignette_mask(h, w)
+    out = np.clip(arr * vignette * 255.0, 0, 255).astype(np.uint8)
+    del arr
+    return out
 
 
-def _decode_sampled_video_frames(
-    video_bytes: bytes,
+class SampledVideoClip:
+    """Compact JPEG-backed sequence of sampled video frames (~2 MB vs ~186 MB raw)."""
+
+    def __init__(self, jpeg_frames: list[bytes]) -> None:
+        self._jpegs = jpeg_frames
+        self._last_idx = -1
+        self._last_rgb: np.ndarray | None = None
+
+    def __len__(self) -> int:
+        return len(self._jpegs)
+
+    def frame_at(self, idx: int) -> np.ndarray | None:
+        if not self._jpegs:
+            return None
+        clamped = max(0, min(len(self._jpegs) - 1, idx))
+        if clamped != self._last_idx or self._last_rgb is None:
+            buf = np.frombuffer(self._jpegs[clamped], dtype=np.uint8)
+            bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if bgr is None:
+                return None
+            self._last_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            self._last_idx = clamped
+        return self._last_rgb.copy()
+
+    def clear(self) -> None:
+        self._jpegs.clear()
+        self._last_rgb = None
+        self._last_idx = -1
+
+
+def _extract_sampled_frames_from_path(
+    clip_path: Path,
     out_w: int,
     out_h: int,
     num_samples: int,
     clip: DirectedClipPlan,
     grade: ColorGrade,
-) -> list[np.ndarray]:
+) -> SampledVideoClip | None:
+    jpegs: list[bytes] = []
+    cap = cv2.VideoCapture(str(clip_path))
+    try:
+        if not cap.isOpened():
+            return None
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total <= 0:
+            return None
+        indices = np.linspace(0, max(0, total - 1), max(1, num_samples), dtype=int)
+        last_idx = -1
+        last_jpg: bytes | None = None
+        for target in indices:
+            if int(target) != last_idx or last_jpg is None:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(target))
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    continue
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                sh, sw = rgb.shape[:2]
+                scale = max(out_w / max(1, sw), out_h / max(1, sh))
+                nw, nh = max(out_w, int(round(sw * scale))), max(out_h, int(round(sh * scale)))
+                resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+                cx = int(clip.focal_x * nw)
+                cy = int(clip.focal_y * nh)
+                x0 = max(0, min(nw - out_w, cx - out_w // 2))
+                y0 = max(0, min(nh - out_h, cy - out_h // 2))
+                cropped = resized[y0 : y0 + out_h, x0 : x0 + out_w]
+                graded_rgb = _apply_cinema_grade(cropped, grade)
+                graded_bgr = cv2.cvtColor(graded_rgb, cv2.COLOR_RGB2BGR)
+                ok_enc, enc = cv2.imencode(".jpg", graded_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok_enc:
+                    last_jpg = enc.tobytes()
+                    last_idx = int(target)
+            if last_jpg is not None:
+                jpegs.append(last_jpg)
+    finally:
+        cap.release()
+    return SampledVideoClip(jpegs) if jpegs else None
+
+
+def _decode_sampled_video_frames(
+    video_bytes: bytes | None,
+    out_w: int,
+    out_h: int,
+    num_samples: int,
+    clip: DirectedClipPlan,
+    grade: ColorGrade,
+    *,
+    video_path: Path | None = None,
+) -> SampledVideoClip | None:
     """Decode & focal-crop evenly spaced live frames from an uploaded trip video clip."""
-    out_frames: list[np.ndarray] = []
+    if video_path is not None and video_path.exists():
+        return _extract_sampled_frames_from_path(video_path, out_w, out_h, num_samples, clip, grade)
+    if not video_bytes:
+        return None
     with tempfile.NamedTemporaryFile(suffix=".mp4") as tmp:
         tmp.write(video_bytes)
         tmp.flush()
-        cap = cv2.VideoCapture(tmp.name)
-        try:
-            if not cap.isOpened():
-                return []
-            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if total <= 0:
-                return []
-            indices = np.linspace(0, max(0, total - 1), max(1, num_samples), dtype=int)
-            last_idx = -1
-            last_rgb: np.ndarray | None = None
-            for target in indices:
-                if int(target) != last_idx or last_rgb is None:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(target))
-                    ok, bgr = cap.read()
-                    if not ok or bgr is None:
-                        continue
-                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                    sh, sw = rgb.shape[:2]
-                    scale = max(out_w / max(1, sw), out_h / max(1, sh))
-                    nw, nh = max(out_w, int(round(sw * scale))), max(out_h, int(round(sh * scale)))
-                    resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
-                    cx = int(clip.focal_x * nw)
-                    cy = int(clip.focal_y * nh)
-                    x0 = max(0, min(nw - out_w, cx - out_w // 2))
-                    y0 = max(0, min(nh - out_h, cy - out_h // 2))
-                    cropped = resized[y0 : y0 + out_h, x0 : x0 + out_w]
-                    last_rgb = _apply_cinema_grade(cropped, grade)
-                    last_idx = int(target)
-                if last_rgb is not None:
-                    out_frames.append(last_rgb)
-        finally:
-            cap.release()
-    return out_frames
+        return _extract_sampled_frames_from_path(
+            Path(tmp.name), out_w, out_h, num_samples, clip, grade
+        )
 
 
 def _prepare_overscan_np(
@@ -559,17 +621,21 @@ def render_directed_reel_mp4(
     map_frames: Sequence[np.ndarray] | None = None,
     tint_hex: str = "#2563EB",
     accent_rgb: tuple[int, int, int] = (29, 78, 216),
+    target_width: int | None = None,
+    target_height: int | None = None,
 ) -> bytes:
-    """Render crisp 1080p 30fps beat-synced H.264/AAC edit with map opener & film grain."""
+    """Render beat-synced H.264/AAC reel edit with lazy asset caching for low RAM."""
     _ = theme
     spec = PLATFORM_SPECS[platform]
-    w, h, fps = spec.width, spec.height, spec.fps
+    w = target_width or spec.width
+    h = target_height or spec.height
+    fps = spec.fps
 
     chosen = photos[:24]
     clips_meta = plan.clips[: len(chosen)]
-    clip_cache: OrderedDict[int, tuple[np.ndarray, list[np.ndarray]]] = OrderedDict()
+    clip_cache: OrderedDict[int, tuple[np.ndarray, SampledVideoClip | None]] = OrderedDict()
 
-    def _get_clip_assets(idx: int) -> tuple[np.ndarray, list[np.ndarray]]:
+    def _get_clip_assets(idx: int) -> tuple[np.ndarray, SampledVideoClip | None]:
         cached = clip_cache.get(idx)
         if cached is not None:
             clip_cache.move_to_end(idx)
@@ -577,18 +643,27 @@ def render_directed_reel_mp4(
         p = chosen[idx]
         c = clips_meta[idx]
         overscan = _prepare_overscan_np(p.image_bytes, w, h, c, plan.color_grade, tint_hex=tint_hex)
-        vid_frames = (
-            _decode_sampled_video_frames(p.video_bytes, w, h, 30, c, plan.color_grade)
-            if p.video_bytes
-            else []
+        vid_clip = (
+            _decode_sampled_video_frames(
+                p.video_bytes,
+                w,
+                h,
+                18,
+                c,
+                plan.color_grade,
+                video_path=p.video_path,
+            )
+            if (p.video_path is not None or p.video_bytes)
+            else None
         )
-        entry = (overscan, vid_frames)
+        entry = (overscan, vid_clip)
         clip_cache[idx] = entry
-        while len(clip_cache) > 3:
-            _evicted_idx, (_ov, evicted_vf) = clip_cache.popitem(last=False)
-            if evicted_vf:
-                evicted_vf.clear()
-                gc.collect()
+        while len(clip_cache) > 2:
+            _evicted_idx, (_ov, evicted_vc) = clip_cache.popitem(last=False)
+            if evicted_vc is not None:
+                evicted_vc.clear()
+            del _ov
+            gc.collect()
         return entry
 
     caption_overlays = [
@@ -602,8 +677,8 @@ def render_directed_reel_mp4(
         np.array(beat_times, dtype=np.float32) if beat_times else np.array([], dtype=np.float32)
     )
     rng = np.random.default_rng(13)
-    # Pre-bake subtle 35mm grain tile for zero per-frame allocation cost
-    grain_tile = rng.integers(-5, 6, size=(h, w, 1), dtype=np.int16)
+    # Pre-bake grain strip so each frame uses a zero-copy slice instead of np.roll
+    grain_strip = rng.integers(-5, 6, size=(h + 128, w, 1), dtype=np.int16)
 
     with tempfile.TemporaryDirectory(prefix="triptale_1080p_") as tmp_dir:
         out_mp4 = Path(tmp_dir) / "reel_1080p.mp4"
@@ -628,11 +703,11 @@ def render_directed_reel_mp4(
             "-c:v",
             "libx264",
             "-preset",
-            "faster",
+            "veryfast",
             "-threads",
-            "2",
+            "1",
             "-crf",
-            "18",
+            "21",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
@@ -678,10 +753,13 @@ def render_directed_reel_mp4(
                 pulse: float = beat_pulse,
                 cur_t: float = t_sec,
             ) -> np.ndarray:
-                overscan, live_frames = _get_clip_assets(shot.clip_idx)
-                if live_frames:
-                    v_i = min(len(live_frames) - 1, int(round(prog * (len(live_frames) - 1))))
-                    base = live_frames[v_i].copy()
+                overscan, live_clip = _get_clip_assets(shot.clip_idx)
+                live_frame: np.ndarray | None = None
+                if live_clip is not None and len(live_clip) > 0:
+                    v_i = min(len(live_clip) - 1, int(round(prog * (len(live_clip) - 1))))
+                    live_frame = live_clip.frame_at(v_i)
+                if live_frame is not None:
+                    base = live_frame
                 else:
                     base = _render_motion_frame_cv(
                         overscan,
@@ -767,8 +845,8 @@ def render_directed_reel_mp4(
                 rgb = _blend_rgba_slide(rgb, title_overlay, fade_t, int((1.0 - fade_t) * -18))
 
             # Subtle shifting 35mm grain for organic cinematic texture
-            shift_y = (f_idx * 17) % h
-            grain = np.roll(grain_tile, shift_y, axis=0)
+            shift_y = (f_idx * 17) % 128
+            grain = grain_strip[shift_y : shift_y + h]
             rgb = np.clip(rgb.astype(np.int16) + grain, 0, 255).astype(np.uint8)
 
             # Top animated story progress hairline colored to dynamic theme accent
@@ -777,10 +855,12 @@ def render_directed_reel_mp4(
 
             if f_idx > total_frames - int(fps * 0.4):
                 out_alpha = max(0.0, min(1.0, (total_frames - f_idx) / max(1, int(fps * 0.4))))
-                rgb = np.clip(rgb.astype(np.float32) * out_alpha, 0, 255).astype(np.uint8)
+                rgb = cv2.convertScaleAbs(rgb, alpha=out_alpha)
 
             proc.stdin.write(rgb.tobytes())
 
+        clip_cache.clear()
+        gc.collect()
         proc.stdin.close()
         stderr_out = proc.stderr.read() if proc.stderr else b""
         ret = proc.wait(timeout=180)

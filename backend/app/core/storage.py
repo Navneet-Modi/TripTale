@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from app.core.config import Settings, get_settings
@@ -93,7 +94,12 @@ class S3StorageBackend(StorageBackend):
         if not bucket_name:
             raise ValueError("S3_BUCKET_NAME must be configured for S3StorageBackend")
         self.bucket_name = bucket_name
-        client_kwargs: dict[str, Any] = {"region_name": region_name}
+        # Disable default CRC32 trailers so B2/R2/MinIO S3 PUTs stay compatible.
+        s3_config = Config(
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+        client_kwargs: dict[str, Any] = {"region_name": region_name, "config": s3_config}
         if endpoint_url:
             client_kwargs["endpoint_url"] = endpoint_url
         if access_key_id and secret_access_key:

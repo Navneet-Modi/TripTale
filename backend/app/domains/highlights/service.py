@@ -114,136 +114,154 @@ async def render_export_artifact_job(
             ).all()
 
             photo_entries: list[RenderPhotoEntry] = []
+            selected_items: list[HighlightItem] = []
             place_labels: list[str] = []
-            for item in items:
-                raw_bytes = await media_service.read_media_bytes_for_domain(item.media_id)
-                if not raw_bytes:
-                    continue
-                m = media_map.get(item.media_id)
-                stop = stop_map.get(item.stop_id) if item.stop_id else None
-                place = (stop.place_name or stop.title) if stop else (m.place_name if m else None)
-                if place and place not in place_labels:
-                    place_labels.append(place)
-                vid_bytes: bytes | None = None
-                if artifact.export_format == "social_reel_mp4" and m and m.media_type == "video":
-                    vid_bytes = await media_service.read_video_clip_bytes_for_domain(item.media_id)
-                photo_entries.append(
-                    RenderPhotoEntry(
-                        image_bytes=raw_bytes,
-                        caption=item.caption_override or (m.caption if m else None),
-                        place_name=place,
-                        video_bytes=vid_bytes,
+            is_reel = artifact.export_format == "social_reel_mp4"
+            target_items = list(items[: (24 if is_reel else 10)])
+
+            with tempfile.TemporaryDirectory(prefix="triptale_export_") as export_tmp_dir:
+                export_tmp_path = Path(export_tmp_dir)
+                for item in target_items:
+                    raw_bytes = await media_service.read_media_bytes_for_domain(item.media_id)
+                    if not raw_bytes:
+                        continue
+                    m = media_map.get(item.media_id)
+                    stop = stop_map.get(item.stop_id) if item.stop_id else None
+                    place = (
+                        (stop.place_name or stop.title) if stop else (m.place_name if m else None)
                     )
-                )
-
-            if not photo_entries:
-                raise ValueError("No downloadable photos available in this collection")
-
-            for s in playback.stops:
-                label = s.place_name or s.title
-                if label and label not in place_labels:
-                    place_labels.append(label)
-
-            route_coords = [(s.latitude, s.longitude) for s in playback.stops]
-
-            trip_info = trip_detail.trip
-            if trip_info.start_date and trip_info.end_date:
-                date_range = f"{trip_info.start_date} – {trip_info.end_date}"
-            elif trip_info.start_date:
-                date_range = str(trip_info.start_date)
-            else:
-                date_range = ""
-
-            opts = artifact.export_options if isinstance(artifact.export_options, dict) else {}
-            map_cache_dir = Path(get_settings().storage_local_dir) / "_map_cache"
-            if artifact.export_format == "social_reel_mp4":
-                settings = get_settings()
-                platform = cast(SocialPlatform, opts.get("platform") or "instagram_reels")
-                if platform not in PLATFORM_SPECS:
-                    platform = "instagram_reels"
-                spec = PLATFORM_SPECS[platform]
-                mood = cast(MusicMood, opts.get("music_mood") or spec.default_mood)
-                ai_provider = cast(AIProvider, opts.get("ai_provider") or "auto")
-                audio_mode = cast(AudioMode, opts.get("audio_mode") or "music_and_sfx")
-                req_theme = opts.get("studio_theme_id")
-                req_theme_id = (
-                    cast(StudioThemeId, req_theme)
-                    if isinstance(req_theme, str) and req_theme in STUDIO_THEMES
-                    else None
-                )
-
-                chosen_photos = photo_entries[:24]
-                studio_theme, _palette = await asyncio.to_thread(
-                    select_dynamic_theme,
-                    images_bytes=[p.image_bytes for p in chosen_photos[:6]],
-                    scene_hint=" ".join([collection.title, *place_labels[:4]]),
-                    requested_theme_id=req_theme_id,
-                    fallback_highlight_theme=cast(HighlightTheme, collection.theme),
-                )
-                plan = await direct_travel_reel(
-                    settings=settings,
-                    ai_provider=ai_provider,
-                    platform=platform,
-                    mood=mood,
-                    title=collection.title,
-                    subtitle=collection.subtitle,
-                    photos=chosen_photos,
-                )
-
-                # Animated real-tile route map opener when trip stops have coordinates
-                map_frames = None
-                if len(route_coords) >= 2:
-                    opener_frames = 21 if settings.app_env == "test" else 54
-                    map_frames = await render_animated_map_frames(
-                        stops=route_coords,
-                        width=spec.width,
-                        height=spec.height,
-                        num_frames=opener_frames,
-                        style=studio_theme.map_style,
-                        bg_hex=studio_theme.bg_hex,
-                        surface_hex=studio_theme.surface_hex,
-                        ink_hex=studio_theme.ink_hex,
-                        accent_hex=studio_theme.accent_hex,
-                        tint_hex=studio_theme.tint_hex,
-                        is_dark=studio_theme.is_dark,
-                        title=plan.hook_title,
-                        cache_dir=map_cache_dir,
-                        allow_network=settings.app_env != "test",
+                    if place and place not in place_labels:
+                        place_labels.append(place)
+                    vid_path: Path | None = None
+                    if is_reel and m and m.media_type == "video":
+                        vid_path = await media_service.stream_video_clip_to_path_for_domain(
+                            item.media_id,
+                            export_tmp_path / f"clip_{item.media_id}.mp4",
+                        )
+                    selected_items.append(item)
+                    photo_entries.append(
+                        RenderPhotoEntry(
+                            image_bytes=raw_bytes,
+                            caption=item.caption_override or (m.caption if m else None),
+                            place_name=place,
+                            video_path=vid_path,
+                        )
                     )
 
-                intro_frames = len(map_frames) if map_frames else 0
-                approx_sec = max(6.0, len(chosen_photos) * 1.9 + (intro_frames / spec.fps) + 2.0)
-                music_pcm, beat_times, music_source = await prepare_music_track(
-                    settings=settings,
-                    mood=mood,
-                    music_query=plan.music_query,
-                    duration_sec=approx_sec,
-                )
+                if not photo_entries:
+                    raise ValueError("No downloadable photos available in this collection")
 
-                # Snap variable edit cuts directly onto detected musical beats
-                shots, cut_times, total_frames = build_edit_timeline(
-                    num_clips=len(chosen_photos),
-                    fps=spec.fps,
-                    spec=spec,
-                    clips_meta=plan.clips,
-                    beat_times=beat_times,
-                    intro_frames=intro_frames,
-                )
-                exact_sec = max(1.5, total_frames / spec.fps)
-                exact_samples = int(exact_sec * 44100) + 1
-                trimmed_music = (
-                    music_pcm[:exact_samples] if len(music_pcm) >= exact_samples else music_pcm
-                )
+                for s in playback.stops:
+                    label = s.place_name or s.title
+                    if label and label not in place_labels:
+                        place_labels.append(label)
 
-                acc_hex = studio_theme.accent_hex.lstrip("#")
-                accent_rgb = (
-                    (int(acc_hex[0:2], 16), int(acc_hex[2:4], 16), int(acc_hex[4:6], 16))
-                    if len(acc_hex) == 6
-                    else (29, 78, 216)
-                )
+                route_coords = [(s.latitude, s.longitude) for s in playback.stops]
 
-                with tempfile.TemporaryDirectory(prefix="triptale_reel_") as tmp_dir:
-                    wav_path = Path(tmp_dir) / "master_mix.wav"
+                trip_info = trip_detail.trip
+                if trip_info.start_date and trip_info.end_date:
+                    date_range = f"{trip_info.start_date} – {trip_info.end_date}"
+                elif trip_info.start_date:
+                    date_range = str(trip_info.start_date)
+                else:
+                    date_range = ""
+
+                opts = artifact.export_options if isinstance(artifact.export_options, dict) else {}
+                map_cache_dir = Path(get_settings().storage_local_dir) / "_map_cache"
+                if is_reel:
+                    settings = get_settings()
+                    platform = cast(SocialPlatform, opts.get("platform") or "instagram_reels")
+                    if platform not in PLATFORM_SPECS:
+                        platform = "instagram_reels"
+                    spec = PLATFORM_SPECS[platform]
+                    if settings.reel_low_memory_mode:
+                        render_w = ((spec.width * 2) // 3) & ~1
+                        render_h = ((spec.height * 2) // 3) & ~1
+                    else:
+                        render_w, render_h = spec.width, spec.height
+                    mood = cast(MusicMood, opts.get("music_mood") or spec.default_mood)
+                    ai_provider = cast(AIProvider, opts.get("ai_provider") or "auto")
+                    audio_mode = cast(AudioMode, opts.get("audio_mode") or "music_and_sfx")
+                    req_theme = opts.get("studio_theme_id")
+                    req_theme_id = (
+                        cast(StudioThemeId, req_theme)
+                        if isinstance(req_theme, str) and req_theme in STUDIO_THEMES
+                        else None
+                    )
+
+                    chosen_photos = photo_entries[:24]
+                    studio_theme, _palette = await asyncio.to_thread(
+                        select_dynamic_theme,
+                        images_bytes=[p.image_bytes for p in chosen_photos[:6]],
+                        scene_hint=" ".join([collection.title, *place_labels[:4]]),
+                        requested_theme_id=req_theme_id,
+                        fallback_highlight_theme=cast(HighlightTheme, collection.theme),
+                    )
+                    plan = await direct_travel_reel(
+                        settings=settings,
+                        ai_provider=ai_provider,
+                        platform=platform,
+                        mood=mood,
+                        title=collection.title,
+                        subtitle=collection.subtitle,
+                        photos=chosen_photos,
+                    )
+
+                    # Animated real-tile route map opener when trip stops have coordinates
+                    map_frames = None
+                    if len(route_coords) >= 2:
+                        opener_frames = 21 if settings.app_env == "test" else 54
+                        map_frames = await render_animated_map_frames(
+                            stops=route_coords,
+                            width=render_w,
+                            height=render_h,
+                            num_frames=opener_frames,
+                            style=studio_theme.map_style,
+                            bg_hex=studio_theme.bg_hex,
+                            surface_hex=studio_theme.surface_hex,
+                            ink_hex=studio_theme.ink_hex,
+                            accent_hex=studio_theme.accent_hex,
+                            tint_hex=studio_theme.tint_hex,
+                            is_dark=studio_theme.is_dark,
+                            title=plan.hook_title,
+                            cache_dir=map_cache_dir,
+                            allow_network=settings.app_env != "test",
+                        )
+
+                    intro_frames = len(map_frames) if map_frames else 0
+                    approx_sec = max(
+                        6.0, len(chosen_photos) * 1.9 + (intro_frames / spec.fps) + 2.0
+                    )
+                    music_pcm, beat_times, music_source = await prepare_music_track(
+                        settings=settings,
+                        mood=mood,
+                        music_query=plan.music_query,
+                        duration_sec=approx_sec,
+                    )
+
+                    # Snap variable edit cuts directly onto detected musical beats
+                    shots, cut_times, total_frames = build_edit_timeline(
+                        num_clips=len(chosen_photos),
+                        fps=spec.fps,
+                        spec=spec,
+                        clips_meta=plan.clips,
+                        beat_times=beat_times,
+                        intro_frames=intro_frames,
+                    )
+                    exact_sec = max(1.5, total_frames / spec.fps)
+                    exact_samples = int(exact_sec * 44100) + 1
+                    trimmed_music = (
+                        music_pcm[:exact_samples] if len(music_pcm) >= exact_samples else music_pcm
+                    )
+
+                    acc_hex = studio_theme.accent_hex.lstrip("#")
+                    accent_rgb = (
+                        (int(acc_hex[0:2], 16), int(acc_hex[2:4], 16), int(acc_hex[4:6], 16))
+                        if len(acc_hex) == 6
+                        else (29, 78, 216)
+                    )
+
+                    wav_path = export_tmp_path / "master_mix.wav"
                     mixed = await finalize_music_sfx_mix(
                         settings=settings,
                         music=trimmed_music,
@@ -268,135 +286,141 @@ async def render_export_artifact_job(
                         map_frames=map_frames,
                         tint_hex=studio_theme.tint_hex,
                         accent_rgb=accent_rgb,
+                        target_width=render_w,
+                        target_height=render_h,
+                    )
+                    chosen_photos.clear()
+                    photo_entries.clear()
+                    map_frames = None
+                    gc.collect()
+
+                    artifact.export_options = {
+                        **opts,
+                        "director_provider": plan.provider_used,
+                        "studio_theme_id": studio_theme.id,
+                        "studio_theme_name": studio_theme.name,
+                        "music_source": mixed.music_source,
+                        "sfx_source": mixed.sfx_source,
+                        "hook_title": plan.hook_title,
+                        "color_grade": plan.color_grade,
+                        "resolution": f"{render_w}x{render_h}@{spec.fps}fps",
+                    }
+                    mime_type = "video/mp4"
+                    ext = "mp4"
+                else:
+                    settings = get_settings()
+                    fmt = cast(ExportFormat, artifact.export_format)
+                    ai_provider = cast(AIProvider, opts.get("ai_provider") or "auto")
+                    req_theme = opts.get("studio_theme_id")
+                    req_theme_id = (
+                        cast(StudioThemeId, req_theme)
+                        if isinstance(req_theme, str) and req_theme in STUDIO_THEMES
+                        else None
+                    )
+                    fmt_map: dict[str, CreativeFormat] = {
+                        "story_9x16_png": "story_9x16_card",
+                        "summary_card_png": "summary_card",
+                        "photo_frame_png": "photo_frame",
+                    }
+                    c_fmt = fmt_map.get(fmt, "summary_card")
+                    col_records = [
+                        (str(it.media_id), entry)
+                        for it, entry in zip(selected_items[:10], photo_entries[:10], strict=False)
+                    ]
+                    ma_res = await run_collaborative_pipeline(
+                        settings=settings,
+                        ai_provider=ai_provider,
+                        creative_format=c_fmt,
+                        trip_title=collection.title,
+                        place_labels=place_labels,
+                        records=col_records,
+                        forced_theme_id=req_theme_id,
+                        fallback_highlight_theme=cast(HighlightTheme, collection.theme),
+                    )
+                    studio_theme = ma_res.layout.studio_theme
+
+                    # Non-destructive photo enhancement + real-tile map rendering
+                    map_w, map_h = (640, 380) if fmt == "summary_card_png" else (520, 420)
+                    map_png_bytes, map_source = await render_route_map_png(
+                        stops=route_coords,
+                        width=map_w,
+                        height=map_h,
+                        style=studio_theme.map_style,
+                        bg_hex=studio_theme.bg_hex,
+                        surface_hex=studio_theme.surface_hex,
+                        ink_hex=studio_theme.ink_hex,
+                        accent_hex=studio_theme.accent_hex,
+                        tint_hex=studio_theme.tint_hex,
+                        is_dark=studio_theme.is_dark,
+                        cache_dir=map_cache_dir,
+                        allow_network=settings.app_env != "test",
                     )
 
-                artifact.export_options = {
-                    **opts,
-                    "director_provider": plan.provider_used,
-                    "studio_theme_id": studio_theme.id,
-                    "studio_theme_name": studio_theme.name,
-                    "music_source": mixed.music_source,
-                    "sfx_source": mixed.sfx_source,
-                    "hook_title": plan.hook_title,
-                    "color_grade": plan.color_grade,
-                    "resolution": f"{spec.width}x{spec.height}@{spec.fps}fps",
-                }
-                mime_type = "video/mp4"
-                ext = "mp4"
-            else:
-                settings = get_settings()
-                fmt = cast(ExportFormat, artifact.export_format)
-                ai_provider = cast(AIProvider, opts.get("ai_provider") or "auto")
-                req_theme = opts.get("studio_theme_id")
-                req_theme_id = (
-                    cast(StudioThemeId, req_theme)
-                    if isinstance(req_theme, str) and req_theme in STUDIO_THEMES
-                    else None
-                )
-                fmt_map: dict[str, CreativeFormat] = {
-                    "story_9x16_png": "story_9x16_card",
-                    "summary_card_png": "summary_card",
-                    "photo_frame_png": "photo_frame",
-                }
-                c_fmt = fmt_map.get(fmt, "summary_card")
-                col_records = [
-                    (str(it.media_id), entry)
-                    for it, entry in zip(items[:10], photo_entries[:10], strict=False)
-                ]
-                ma_res = await run_collaborative_pipeline(
-                    settings=settings,
-                    ai_provider=ai_provider,
-                    creative_format=c_fmt,
-                    trip_title=collection.title,
-                    place_labels=place_labels,
-                    records=col_records,
-                    forced_theme_id=req_theme_id,
-                    fallback_highlight_theme=cast(HighlightTheme, collection.theme),
-                )
-                studio_theme = ma_res.layout.studio_theme
-
-                # Non-destructive photo enhancement + real-tile map rendering
-                map_w, map_h = (640, 380) if fmt == "summary_card_png" else (520, 420)
-                map_png_bytes, map_source = await render_route_map_png(
-                    stops=route_coords,
-                    width=map_w,
-                    height=map_h,
-                    style=studio_theme.map_style,
-                    bg_hex=studio_theme.bg_hex,
-                    surface_hex=studio_theme.surface_hex,
-                    ink_hex=studio_theme.ink_hex,
-                    accent_hex=studio_theme.accent_hex,
-                    tint_hex=studio_theme.tint_hex,
-                    is_dark=studio_theme.is_dark,
-                    cache_dir=map_cache_dir,
-                    allow_network=settings.app_env != "test",
-                )
-
-                html_photos: list[HtmlRenderPhoto] = []
-                for idx, ((_mid, entry), slot) in enumerate(
-                    zip(col_records, ma_res.curator.slots, strict=False)
-                ):
-                    raw_src = entry.image_bytes
-                    if settings.app_env != "test" and settings.hf_token:
-                        raw_src = await maybe_upscale_with_hf(raw_src, settings.hf_token)
-                    enhanced_bytes = await asyncio.to_thread(
-                        enhance_photo_bytes,
-                        raw_src,
-                        theme_tint_hex=studio_theme.tint_hex,
-                        tint_strength=studio_theme.tint_strength,
-                    )
-                    cap = (
-                        ma_res.copy.captions[idx]
-                        if idx < len(ma_res.copy.captions)
-                        else (entry.caption or entry.place_name or "Travel Frame")
-                    )
-                    html_photos.append(
-                        HtmlRenderPhoto(
-                            image_bytes=enhanced_bytes,
-                            caption=cap,
-                            place_name=slot.place_name,
-                            focal_x=slot.focal_x,
-                            focal_y=slot.focal_y,
-                            is_portrait=slot.is_portrait,
+                    html_photos: list[HtmlRenderPhoto] = []
+                    for idx, ((_mid, entry), slot) in enumerate(
+                        zip(col_records, ma_res.curator.slots, strict=False)
+                    ):
+                        raw_src = entry.image_bytes
+                        if settings.app_env != "test" and settings.hf_token:
+                            raw_src = await maybe_upscale_with_hf(raw_src, settings.hf_token)
+                        enhanced_bytes = await asyncio.to_thread(
+                            enhance_photo_bytes,
+                            raw_src,
+                            theme_tint_hex=studio_theme.tint_hex,
+                            tint_strength=studio_theme.tint_strength,
                         )
-                    )
+                        cap = (
+                            ma_res.copy.captions[idx]
+                            if idx < len(ma_res.copy.captions)
+                            else (entry.caption or entry.place_name or "Travel Frame")
+                        )
+                        html_photos.append(
+                            HtmlRenderPhoto(
+                                image_bytes=enhanced_bytes,
+                                caption=cap,
+                                place_name=slot.place_name,
+                                focal_x=slot.focal_x,
+                                focal_y=slot.focal_y,
+                                is_portrait=slot.is_portrait,
+                            )
+                        )
 
-                render_input = HtmlRenderInput(
-                    theme=studio_theme,
-                    palette_metrics=ma_res.palette_metrics,
-                    headline=ma_res.copy.headline,
-                    subtitle=ma_res.copy.subtitle,
-                    editorial_note=ma_res.copy.editorial_note,
-                    date_range=date_range,
-                    place_labels=place_labels,
-                    route_coords=route_coords,
-                    map_png_bytes=map_png_bytes,
-                    photos=html_photos,
-                    layout_variant=ma_res.layout.layout_variant,
-                )
-                out_bytes = await asyncio.to_thread(
-                    render_static_export_playwright,
-                    export_format=cast(
-                        Literal["story_9x16_png", "summary_card_png", "photo_frame_png"], fmt
-                    ),
-                    data=render_input,
-                    include_fonts=settings.app_env != "test",
-                )
-                mime_type = "image/png"
-                ext = "png"
-                artifact.export_options = {
-                    **opts,
-                    "ai_provider": ai_provider,
-                    "studio_theme_id": studio_theme.id,
-                    "studio_theme_name": studio_theme.name,
-                    "map_source": map_source,
-                    "agents_summary": ma_res.agents_summary,
-                    "qa_score": ma_res.critic.qa_score,
-                    "revisions_done": ma_res.revisions_done,
-                    "layout_variant": ma_res.layout.layout_variant,
-                    "atmosphere": ma_res.layout.atmosphere,
-                    "headline": ma_res.copy.headline,
-                }
+                    render_input = HtmlRenderInput(
+                        theme=studio_theme,
+                        palette_metrics=ma_res.palette_metrics,
+                        headline=ma_res.copy.headline,
+                        subtitle=ma_res.copy.subtitle,
+                        editorial_note=ma_res.copy.editorial_note,
+                        date_range=date_range,
+                        place_labels=place_labels,
+                        route_coords=route_coords,
+                        map_png_bytes=map_png_bytes,
+                        photos=html_photos,
+                        layout_variant=ma_res.layout.layout_variant,
+                    )
+                    out_bytes = await asyncio.to_thread(
+                        render_static_export_playwright,
+                        export_format=cast(
+                            Literal["story_9x16_png", "summary_card_png", "photo_frame_png"], fmt
+                        ),
+                        data=render_input,
+                        include_fonts=settings.app_env != "test",
+                    )
+                    mime_type = "image/png"
+                    ext = "png"
+                    artifact.export_options = {
+                        **opts,
+                        "ai_provider": ai_provider,
+                        "studio_theme_id": studio_theme.id,
+                        "studio_theme_name": studio_theme.name,
+                        "map_source": map_source,
+                        "agents_summary": ma_res.agents_summary,
+                        "qa_score": ma_res.critic.qa_score,
+                        "revisions_done": ma_res.revisions_done,
+                        "layout_variant": ma_res.layout.layout_variant,
+                        "atmosphere": ma_res.layout.atmosphere,
+                        "headline": ma_res.copy.headline,
+                    }
 
             storage_key = (
                 f"trips/{collection.trip_id}/highlights/{collection.id}/{artifact.id}.{ext}"

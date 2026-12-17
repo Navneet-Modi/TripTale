@@ -2030,3 +2030,33 @@ class MediaService:
             media_id,
             preferred_variants=("transcoded_720p", "original"),
         )
+
+    async def stream_video_clip_to_path_for_domain(
+        self,
+        media_id: UUID,
+        dest_path: Path,
+    ) -> Path | None:
+        """Stream transcoded/original video clip straight to disk without buffering in RAM."""
+        item = await self.db.scalar(select(MediaItem).where(MediaItem.id == media_id))
+        if item is None or item.media_type != "video":
+            return None
+        preferred = ("transcoded_720p", "original")
+        variants = (
+            await self.db.scalars(
+                select(MediaVariant).where(
+                    MediaVariant.media_id == media_id,
+                    MediaVariant.variant_type.in_(preferred),
+                )
+            )
+        ).all()
+        by_type = {v.variant_type: v for v in variants}
+        for vtype in preferred:
+            variant = by_type.get(vtype)
+            if variant is None:
+                continue
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with dest_path.open("wb") as fh:
+                async for chunk in self.storage.open_stream(variant.storage_key):
+                    await asyncio.to_thread(fh.write, chunk)
+            return dest_path
+        return None

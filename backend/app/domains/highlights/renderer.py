@@ -64,12 +64,13 @@ THEME_PALETTES: dict[HighlightTheme, ThemePalette] = {
 
 @dataclass(slots=True)
 class RenderPhotoEntry:
-    """Photo (and optional video clip) bytes + caption + place metadata passed into renderer."""
+    """Photo/video clip bytes or path + caption + place metadata passed into renderer."""
 
     image_bytes: bytes
     caption: str | None = None
     place_name: str | None = None
     video_bytes: bytes | None = None
+    video_path: Path | None = None
 
 
 @dataclass(slots=True)

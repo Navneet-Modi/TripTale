@@ -441,7 +441,9 @@ def _build_story_poster_html(data: HtmlRenderInput, *, include_fonts: bool) -> s
 
 def _render_html_to_png_sync(html_doc: str, vp_w: int, vp_h: int, scale: int) -> bytes:
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+        )
         try:
             page = browser.new_page(
                 viewport={"width": vp_w, "height": vp_h},

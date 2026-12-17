@@ -29,6 +29,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 # Install headless Chromium + OS dependencies for Playwright print PNG exports
 RUN apt-get update && playwright install chromium --with-deps \
+    && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
 
 COPY alembic.ini ./
@@ -36,7 +37,7 @@ COPY alembic ./alembic
 COPY app ./app
 COPY start.sh ./start.sh
 
-RUN chmod +x /app/start.sh && mkdir -p /data/storage_local
+RUN chmod +x /app/start.sh && mkdir -p /data/storage_local && chmod 777 /data/storage_local
 
 ENV APP_ENV=production \
     DEBUG=false \
